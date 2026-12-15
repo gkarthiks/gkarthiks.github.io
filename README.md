@@ -15,6 +15,7 @@ Open http://localhost:8000. No dependency installation or build step is required
 - `index.html`: page structure, selected work, professional summary, and contact links.
 - `css/portfolio.css`: responsive design, typography, illustrations, and print styles.
 - `js/portfolio.js`: architecture perspectives, career history, and keyboard navigation.
+- `Packet2Pod/index.html`: standalone interactive Kubernetes networking lab, linked from the featured lab in “In the open” and the Cilium project story. Links use `Packet2Pod/` to work locally and on static hosts without relying on redirects.
 - `assets/favicon.svg`: site icon.
 - `assets/kubernetes.svg`: Kubernetes mark from the upstream Kubernetes repository (`https://github.com/kubernetes/kubernetes/blob/master/logo/logo.svg`); the adjacent cloud symbol is a neutral domain illustration.
 
