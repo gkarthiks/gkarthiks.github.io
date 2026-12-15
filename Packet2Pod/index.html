@@ -1,0 +1,2687 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>K8s Packet Lifecycle &amp; Kernel Trace Visualizer</title>
+  <style>
+    :root {
+      --bg-canvas: #090d16;
+      --bg-surface: #111827;
+      --bg-elevated: #161f32;
+      --bg-inset: #0b1120;
+      --border-subtle: #1f2937;
+      --border-strong: #334155;
+      --text-primary: #f1f5f9;
+      --text-secondary: #94a3b8;
+      --text-muted: #64748b;
+
+      --cyan: #38bdf8;
+      --cyan-dim: rgba(56, 189, 248, 0.14);
+      --cyan-border: rgba(56, 189, 248, 0.45);
+
+      --emerald: #34d399;
+      --emerald-dim: rgba(52, 211, 153, 0.14);
+      --emerald-border: rgba(52, 211, 153, 0.45);
+
+      --amber: #fbbf24;
+      --amber-dim: rgba(251, 191, 36, 0.14);
+      --amber-border: rgba(251, 191, 36, 0.45);
+
+      --purple: #c084fc;
+      --purple-dim: rgba(192, 132, 252, 0.14);
+      --purple-border: rgba(192, 132, 252, 0.45);
+
+      --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background-color: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button {
+      font-family: inherit;
+      cursor: pointer;
+      border: none;
+      background: none;
+      color: inherit;
+    }
+
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: var(--bg-canvas); }
+    ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
+
+    .mono { font-family: var(--font-mono); }
+    .text-cyan { color: var(--cyan); }
+    .text-emerald { color: var(--emerald); }
+    .text-amber { color: var(--amber); }
+    .text-purple { color: var(--purple); }
+    .text-muted { color: var(--text-muted); }
+
+    /* =========================================================================
+       Header & Architecture Controls
+    ========================================================================= */
+    .app-header {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(9, 13, 22, 0.94);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .header-inner {
+      max-width: 1680px;
+      margin: 0 auto;
+      padding: 12px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .header-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand-icon {
+      width: 36px;
+      height: 36px;
+      border-radius: var(--radius-md);
+      background: var(--cyan-dim);
+      border: 1px solid var(--cyan-border);
+      color: var(--cyan);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .brand h1 {
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .brand p {
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    .controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .pill-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 3px;
+    }
+
+    .pill-label {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      padding: 0 8px;
+      user-select: none;
+    }
+
+    .pill-btn {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      padding: 5px 9px;
+      border-radius: var(--radius-sm);
+      border: 1px solid transparent;
+      transition: all 0.16s ease;
+      white-space: nowrap;
+    }
+
+    .pill-btn:hover { color: var(--text-primary); background: rgba(255, 255, 255, 0.04); }
+    .pill-btn.active-cyan { background: var(--cyan-dim); color: var(--cyan); border-color: var(--cyan-border); font-weight: 600; }
+    .pill-btn.active-amber { background: var(--amber-dim); color: var(--amber); border-color: var(--amber-border); font-weight: 600; }
+    .pill-btn.active-purple { background: var(--purple-dim); color: var(--purple); border-color: var(--purple-border); font-weight: 600; }
+
+    /* Playback & Continuous Progress Scrubber */
+    .playback-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      padding-top: 8px;
+      border-top: 1px solid rgba(31, 41, 55, 0.85);
+    }
+
+    .playback-btns {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .icon-btn {
+      width: 32px;
+      height: 32px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: all 0.15s ease;
+    }
+
+    .icon-btn:hover {
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+      border-color: var(--border-strong);
+    }
+
+    .icon-btn.active-loop {
+      background: var(--emerald-dim);
+      border-color: var(--emerald-border);
+      color: var(--emerald);
+    }
+
+    .play-btn {
+      height: 32px;
+      padding: 0 14px;
+      border-radius: var(--radius-sm);
+      background: var(--cyan);
+      color: #030712;
+      font-size: 12px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background 0.15s ease;
+    }
+
+    .play-btn:hover { background: #7dd3fc; }
+    .play-btn.playing { background: var(--emerald); }
+
+    .speed-group {
+      display: inline-flex;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .speed-btn {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 4px 7px;
+      border-radius: 4px;
+      color: var(--text-muted);
+    }
+
+    .speed-btn.active {
+      background: var(--bg-elevated);
+      color: var(--cyan);
+      font-weight: 600;
+    }
+
+    .progress-wrap {
+      flex: 1;
+      min-width: 220px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .progress-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-secondary);
+    }
+
+    .kbd-hint {
+      color: var(--text-muted);
+      font-size: 10.5px;
+    }
+
+    .kbd-hint kbd {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      border-radius: 4px;
+      padding: 1px 5px;
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
+    }
+
+    .scrubber-track {
+      position: relative;
+      height: 12px;
+      background: var(--bg-inset);
+      border: 1px solid var(--border-subtle);
+      border-radius: 999px;
+      overflow: hidden;
+      cursor: pointer;
+    }
+
+    .scrubber-fill {
+      position: absolute;
+      top: 0;
+      left: 0;
+      bottom: 0;
+      width: 0%;
+      background: linear-gradient(90deg, var(--cyan), var(--emerald));
+      border-radius: 999px;
+      transition: width 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+      pointer-events: none;
+    }
+
+    .scrubber-ticks {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      pointer-events: none;
+    }
+
+    .scrubber-tick {
+      flex: 1;
+      border-right: 1px solid rgba(9, 13, 22, 0.55);
+    }
+    .scrubber-tick:last-child { border-right: none; }
+
+    /* =========================================================================
+       Main Layout & Live Metrics Bar
+    ========================================================================= */
+    .main-wrap {
+      flex: 1;
+      max-width: 1680px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 14px 16px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    @media (max-width: 1100px) {
+      .metrics-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    @media (max-width: 640px) {
+      .metrics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .kbd-hint { display: none; }
+    }
+
+    .metric-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 10px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .metric-label {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+    }
+
+    .metric-val-row {
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .metric-val {
+      font-family: var(--font-mono);
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+
+    .metric-sub {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    /* =========================================================================
+       Interactive 5-Zone Topology Diagram
+    ========================================================================= */
+    .topology-panel {
+      background: rgba(17, 24, 39, 0.72);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      padding: 14px;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .topology-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 10px;
+      margin-bottom: 12px;
+      border-bottom: 1px solid rgba(31, 41, 55, 0.85);
+    }
+
+    .topology-title {
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-secondary);
+    }
+
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      display: inline-block;
+    }
+
+    .topology-canvas {
+      position: relative;
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 12px;
+      align-items: stretch;
+    }
+
+    @media (max-width: 1280px) {
+      .topology-canvas { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    @media (max-width: 780px) {
+      .topology-canvas { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 520px) {
+      .topology-canvas { grid-template-columns: 1fr; }
+    }
+
+    .topology-svg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 1;
+    }
+
+    .packet-dot {
+      position: absolute;
+      z-index: 25;
+      width: 14px;
+      height: 14px;
+      margin-left: -7px;
+      margin-top: -7px;
+      border-radius: 999px;
+      pointer-events: none;
+      opacity: 0;
+      transition: left 0.42s cubic-bezier(0.22, 1, 0.36, 1),
+                  top 0.42s cubic-bezier(0.22, 1, 0.36, 1),
+                  background-color 0.2s ease,
+                  box-shadow 0.2s ease;
+    }
+
+    .packet-dot::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border-radius: 999px;
+      background: inherit;
+      animation: pulseRing 1.4s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
+    }
+
+    .packet-dot.same-node-pulse {
+      animation: gentleBump 0.35s ease;
+    }
+
+    @keyframes pulseRing {
+      0% { transform: scale(0.95); opacity: 0.85; }
+      75% { transform: scale(2.3); opacity: 0; }
+      100% { transform: scale(2.3); opacity: 0; }
+    }
+
+    @keyframes gentleBump {
+      0% { transform: scale(1); }
+      50% { transform: scale(1.45); }
+      100% { transform: scale(1); }
+    }
+
+    .zone-box {
+      position: relative;
+      z-index: 5;
+      background: rgba(11, 17, 32, 0.9);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      transition: opacity 0.25s ease, border-color 0.25s ease;
+    }
+
+    .zone-box.zone-dimmed {
+      opacity: 0.32;
+      border-style: dashed;
+    }
+
+    .zone-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid rgba(31, 41, 55, 0.85);
+    }
+
+    .zone-name {
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    .zone-ip {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-muted);
+    }
+
+    .node-card {
+      width: 100%;
+      text-align: left;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .node-card:hover {
+      border-color: var(--border-strong);
+      background: var(--bg-elevated);
+    }
+
+    .node-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .node-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .node-badge {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      padding: 2px 5px;
+      border-radius: 4px;
+      background: #1e293b;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .node-sub {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .node-active-req {
+      border-color: var(--cyan) !important;
+      background: rgba(56, 189, 248, 0.14) !important;
+      box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.45), 0 0 18px rgba(56, 189, 248, 0.22);
+      transform: translateY(-1px);
+    }
+
+    .node-active-res {
+      border-color: var(--emerald) !important;
+      background: rgba(52, 211, 153, 0.14) !important;
+      box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.45), 0 0 18px rgba(52, 211, 153, 0.22);
+      transform: translateY(-1px);
+    }
+
+    .node-visited-req { border-color: rgba(56, 189, 248, 0.35); }
+    .node-visited-res { border-color: rgba(52, 211, 153, 0.35); }
+
+    .node-disabled {
+      opacity: 0.28;
+      filter: grayscale(0.85);
+      border-style: dashed !important;
+      pointer-events: none;
+    }
+
+    .pod-subbox {
+      border: 1px dashed rgba(251, 191, 36, 0.38);
+      border-radius: 8px;
+      padding: 6px;
+      background: rgba(15, 23, 42, 0.65);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .pod-subbox-label {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      color: var(--amber);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 0 2px;
+    }
+
+    .pod-containers-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 6px;
+    }
+
+    .pod-containers-grid.two-col {
+      grid-template-columns: 1fr 1fr;
+    }
+
+    /* =========================================================================
+       Bottom 3-Column Inspector (Timeline + Packet Headers + Kernel Details)
+    ========================================================================= */
+    .inspector-grid {
+      display: grid;
+      grid-template-columns: 3.4fr 4.3fr 4.3fr;
+      gap: 14px;
+    }
+
+    @media (max-width: 1180px) {
+      .inspector-grid { grid-template-columns: 1fr 1fr; }
+      .timeline-panel { grid-column: 1 / -1; }
+    }
+    @media (max-width: 760px) {
+      .inspector-grid { grid-template-columns: 1fr; }
+    }
+
+    .panel-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+    }
+
+    .panel-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 9px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .panel-heading {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-secondary);
+    }
+
+    .badge {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 5px;
+      border: 1px solid transparent;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .badge-req { background: var(--cyan-dim); color: var(--cyan); border-color: var(--cyan-border); }
+    .badge-res { background: var(--emerald-dim); color: var(--emerald); border-color: var(--emerald-border); }
+    .badge-ctx { background: var(--bg-elevated); color: var(--text-secondary); border-color: var(--border-strong); }
+
+    /* Scrollable Step Timeline */
+    .step-list {
+      max-height: 320px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      padding-right: 4px;
+    }
+
+    .step-item {
+      width: 100%;
+      text-align: left;
+      padding: 7px 9px;
+      border-radius: 7px;
+      background: var(--bg-inset);
+      border: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      transition: all 0.15s ease;
+    }
+
+    .step-item:hover { border-color: var(--border-strong); background: var(--bg-elevated); }
+    .step-item.active-req { border-color: var(--cyan); background: var(--cyan-dim); }
+    .step-item.active-res { border-color: var(--emerald); background: var(--emerald-dim); }
+
+    .step-num {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 700;
+      width: 22px;
+      height: 22px;
+      border-radius: 5px;
+      background: var(--bg-surface);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      color: var(--text-secondary);
+    }
+
+    .step-item.active-req .step-num { background: var(--cyan); color: #030712; }
+    .step-item.active-res .step-num { background: var(--emerald); color: #030712; }
+
+    .step-item-text {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .step-item-title {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .step-item-sub {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-muted);
+    }
+
+    /* Packet Header Inspector */
+    .nat-banner {
+      display: none;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--amber-dim);
+      border: 1px solid var(--amber-border);
+      color: var(--amber);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .nat-banner.visible { display: flex; }
+
+    .hdr-box {
+      background: var(--bg-inset);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 9px 11px;
+      transition: border-color 0.25s ease;
+    }
+
+    .hdr-box.nat-flash {
+      border-color: var(--amber-border);
+      animation: natPulse 0.55s ease-out;
+    }
+
+    @keyframes natPulse {
+      0% { background: rgba(251, 191, 36, 0.25); }
+      100% { background: var(--bg-inset); }
+    }
+
+    .hdr-kicker {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      margin-bottom: 5px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .hdr-pair {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    .hdr-field-lbl {
+      display: block;
+      font-size: 9.5px;
+      color: var(--text-muted);
+    }
+
+    .hdr-field-val {
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .hdr-two-col {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    /* Deep Kernel Inspector */
+    .detail-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+
+    .detail-summary {
+      font-size: 13px;
+      color: #cbd5e1;
+      line-height: 1.58;
+      margin-top: 6px;
+    }
+
+    .compare-note {
+      display: none;
+      margin-top: 8px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--purple-dim);
+      border: 1px solid var(--purple-border);
+      font-size: 11.5px;
+      color: #e9d5ff;
+      line-height: 1.5;
+    }
+
+    .compare-note.visible { display: block; }
+
+    .symbols-section {
+      margin-top: auto;
+      padding-top: 10px;
+      border-top: 1px solid rgba(31, 41, 55, 0.85);
+    }
+
+    .symbols-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    .sym-chip {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 5px 8px;
+      border-radius: 6px;
+      background: var(--bg-inset);
+      border: 1px solid var(--border-strong);
+      color: var(--cyan);
+      transition: all 0.15s ease;
+    }
+
+    .sym-chip:hover, .sym-chip.selected {
+      background: var(--cyan-dim);
+      border-color: var(--cyan);
+    }
+
+    .sym-inspector {
+      display: none;
+      margin-top: 8px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--bg-inset);
+      border: 1px solid var(--cyan-border);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: #cbd5e1;
+    }
+
+    .sym-inspector.visible { display: block; }
+  </style>
+</head>
+<body>
+
+  <!-- =======================================================================
+       HEADER & ARCHITECTURE CONTROLS
+  ======================================================================== -->
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="header-top">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">
+            <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14M12 5l7 7-7 7" />
+            </svg>
+          </div>
+          <div>
+            <h1>K8s Packet Lifecycle &amp; Kernel Trace Visualizer</h1>
+            <p>Laptop <span class="mono text-cyan">GET / HTTP/1.1</span> &rarr; Managed K8s Pod &rarr; <span class="mono text-emerald">200 OK "hello"</span></p>
+          </div>
+        </div>
+
+        <div class="controls-row">
+          <div class="pill-group" role="group" aria-label="CNI Dataplane">
+            <span class="pill-label">CNI</span>
+            <button id="btn-cni-iptables" class="pill-btn" onclick="setCniMode('iptables')">iptables / IPVS</button>
+            <button id="btn-cni-cilium" class="pill-btn" onclick="setCniMode('cilium')">Cilium eBPF</button>
+          </div>
+
+          <div class="pill-group" role="group" aria-label="Ingress Controller">
+            <span class="pill-label">Ingress</span>
+            <button id="btn-ing-none" class="pill-btn" onclick="setIngressMode('none')">None (L4 Direct)</button>
+            <button id="btn-ing-nginx" class="pill-btn" onclick="setIngressMode('nginx')">In-Cluster NGINX</button>
+            <button id="btn-ing-alb" class="pill-btn" onclick="setIngressMode('alb')">Cloud-Native ALB</button>
+          </div>
+
+          <div class="pill-group" role="group" aria-label="Service Mesh">
+            <span class="pill-label">Mesh</span>
+            <button id="btn-mesh-none" class="pill-btn" onclick="setMeshMode('none')">None</button>
+            <button id="btn-mesh-sidecar" class="pill-btn" onclick="setMeshMode('sidecar')">Sidecar (Envoy)</button>
+            <button id="btn-mesh-ambient" class="pill-btn" onclick="setMeshMode('ambient')">Ambient (ztunnel)</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Playback & Continuous Progress Scrubber -->
+      <div class="playback-row">
+        <div class="playback-btns">
+          <button class="icon-btn" onclick="resetTrace()" title="Reset (R)" aria-label="Reset">
+            <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
+          </button>
+          <button class="icon-btn" onclick="stepBack()" title="Previous Step (Left Arrow)" aria-label="Previous">
+            <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7" /></svg>
+          </button>
+          <button id="btn-play" class="play-btn" onclick="togglePlay()" title="Play / Pause (Space)">
+            <span id="play-icon">&#9654;</span>
+            <span id="play-label">Play</span>
+          </button>
+          <button class="icon-btn" onclick="stepForward()" title="Next Step (Right Arrow)" aria-label="Next">
+            <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" /></svg>
+          </button>
+          <button id="btn-loop" class="icon-btn" onclick="toggleLoop()" title="Toggle Continuous Loop" aria-label="Loop">
+            <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 2l4 4-4 4M3 11v-1a4 4 0 014-4h14M7 22l-4-4 4-4m14-1v1a4 4 0 01-4 4H3" /></svg>
+          </button>
+        </div>
+
+        <div class="speed-group" role="group" aria-label="Playback Speed">
+          <button id="speed-1" class="speed-btn active" onclick="setSpeed(1)">1x</button>
+          <button id="speed-1.5" class="speed-btn" onclick="setSpeed(1.5)">1.5x</button>
+          <button id="speed-2" class="speed-btn" onclick="setSpeed(2)">2x</button>
+        </div>
+
+        <div class="progress-wrap">
+          <div class="progress-meta">
+            <span id="progress-label">Step 1 / 18 (REQUEST)</span>
+            <span class="kbd-hint">Keys: <kbd>&larr;</kbd> <kbd>&rarr;</kbd> <kbd>Space</kbd> <kbd>R</kbd></span>
+          </div>
+          <div id="scrubber-track" class="scrubber-track" onclick="scrubToPosition(event)" title="Click anywhere to scrub">
+            <div id="scrubber-fill" class="scrubber-fill"></div>
+            <div id="scrubber-ticks" class="scrubber-ticks"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- =======================================================================
+       MAIN CONTENT
+  ======================================================================== -->
+  <main class="main-wrap">
+
+    <!-- Live Kernel & Datapath Cost Metrics Bar -->
+    <section class="metrics-grid" aria-label="Datapath Cost Metrics">
+      <div class="metric-card">
+        <span class="metric-label">TCP Terminations (Cluster)</span>
+        <div class="metric-val-row">
+          <span id="m-tcp" class="metric-val text-purple">0</span>
+          <span id="m-tcp-total" class="metric-sub">/ 1 total</span>
+        </div>
+      </div>
+      <div class="metric-card">
+        <span class="metric-label">User-Space Context Switches</span>
+        <div class="metric-val-row">
+          <span id="m-ctx" class="metric-val text-cyan">0</span>
+          <span id="m-ctx-total" class="metric-sub">/ 2 total</span>
+        </div>
+      </div>
+      <div class="metric-card">
+        <span class="metric-label">Loopback (lo) Hops / Dir</span>
+        <div class="metric-val-row">
+          <span id="m-lo" class="metric-val text-cyan">0</span>
+          <span id="m-lo-note" class="metric-sub">No Pod loopback</span>
+        </div>
+      </div>
+      <div class="metric-card">
+        <span class="metric-label">kube-proxy DNAT Status</span>
+        <div class="metric-val-row">
+          <span id="m-dnat" class="metric-val text-amber" style="font-size:13px;">Active (iptables/IPVS)</span>
+        </div>
+      </div>
+      <div class="metric-card">
+        <span class="metric-label">TLS / mTLS Termination</span>
+        <div class="metric-val-row">
+          <span id="m-tls" class="metric-val text-emerald" style="font-size:13px;">App Pod (:8080)</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5-Zone Interactive Topology Diagram -->
+    <section class="topology-panel" aria-label="End-to-End Topology">
+      <div class="topology-header">
+        <div>
+          <span class="topology-title">End-to-End Kernel &amp; Network Datapath</span>
+          <span class="text-muted" style="font-size:11px; margin-left:8px;">(Click any active node to jump directly to its step)</span>
+        </div>
+        <div class="legend">
+          <span class="legend-item text-cyan"><span class="dot" style="background:var(--cyan);"></span>Request TX</span>
+          <span class="legend-item text-emerald"><span class="dot" style="background:var(--emerald);"></span>Response "hello"</span>
+          <span class="legend-item text-amber"><span class="dot" style="background:var(--amber);"></span>NAT / Ingress</span>
+          <span class="legend-item text-purple"><span class="dot" style="background:var(--purple);"></span>Mesh / eBPF</span>
+        </div>
+      </div>
+
+      <div id="topology-canvas" class="topology-canvas">
+        <svg id="topology-svg" class="topology-svg"></svg>
+        <div id="packet-dot" class="packet-dot"></div>
+
+        <!-- ZONE 1: LAPTOP -->
+        <div class="zone-box">
+          <div class="zone-head">
+            <span class="zone-name text-cyan">1. Laptop</span>
+            <span class="zone-ip">192.168.1.42</span>
+          </div>
+          <button data-node="client-app" class="node-card" onclick="jumpToNode('client-app')">
+            <div class="node-top">
+              <span class="node-title">User Space App</span>
+              <span class="node-badge">curl / UI</span>
+            </div>
+            <span class="node-sub">socket(), connect(), write()</span>
+          </button>
+          <button data-node="client-kernel" class="node-card" onclick="jumpToNode('client-kernel')">
+            <div class="node-top">
+              <span class="node-title">Kernel &amp; NIC DMA</span>
+              <span class="node-badge">wlan0</span>
+            </div>
+            <span class="node-sub">tcp_sendmsg, qdisc, TX/RX Ring</span>
+          </button>
+        </div>
+
+        <!-- ZONE 2: INTERNET & CLOUD EDGE -->
+        <div class="zone-box">
+          <div class="zone-head">
+            <span class="zone-name text-amber">2. Internet &amp; Edge</span>
+            <span class="zone-ip">BGP / VPC</span>
+          </div>
+          <button data-node="router" class="node-card" onclick="jumpToNode('router')">
+            <div class="node-top">
+              <span class="node-title">Home Router</span>
+              <span class="node-badge" style="background:var(--amber-dim);color:var(--amber);">SNAT</span>
+            </div>
+            <span class="node-sub">203.0.113.10 &harr; ISP BGP</span>
+          </button>
+          <button data-node="cloud-lb" class="node-card" onclick="jumpToNode('cloud-lb')">
+            <div class="node-top">
+              <span id="lbl-cloud-lb" class="node-title">Cloud L4 NLB</span>
+              <span id="badge-cloud-lb" class="node-badge" style="background:var(--amber-dim);color:var(--amber);">L4 TCP</span>
+            </div>
+            <span id="sub-cloud-lb" class="node-sub">198.51.100.5 &rarr; Node:30080</span>
+          </button>
+        </div>
+
+        <!-- ZONE 3: INGRESS LAYER (OPTIONAL) -->
+        <div id="zone-ingress" class="zone-box">
+          <div class="zone-head">
+            <span class="zone-name text-amber">3. Ingress Layer</span>
+            <span class="zone-ip">10.244.0.5</span>
+          </div>
+          <button data-node="ing-node" class="node-card" onclick="jumpToNode('ing-node')">
+            <div class="node-top">
+              <span class="node-title">Ingress Node eth0</span>
+              <span class="node-badge">veth</span>
+            </div>
+            <span class="node-sub">NAPI &rarr; Ingress Pod NetNS</span>
+          </button>
+          <div class="pod-subbox">
+            <div class="pod-subbox-label">
+              <span>Ingress Pod NetNS</span>
+              <span id="ing-pod-lo-lbl">eth0</span>
+            </div>
+            <div id="ing-pod-grid" class="pod-containers-grid">
+              <button data-node="ing-nginx" class="node-card" onclick="jumpToNode('ing-nginx')">
+                <div class="node-top">
+                  <span class="node-title">NGINX (:443)</span>
+                  <span class="node-badge" style="background:var(--amber-dim);color:var(--amber);">L7 TLS</span>
+                </div>
+                <span class="node-sub">Public TLS &rarr; Outbound</span>
+              </button>
+              <button data-node="ing-envoy" class="node-card" onclick="jumpToNode('ing-envoy')">
+                <div class="node-top">
+                  <span class="node-title text-purple">Sidecar (:15001)</span>
+                  <span class="node-badge" style="background:var(--purple-dim);color:var(--purple);">mTLS</span>
+                </div>
+                <span class="node-sub">OUTPUT &rarr; lo &rarr; SPIFFE</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ZONE 4: WORKER NODE KERNEL -->
+        <div class="zone-box">
+          <div class="zone-head">
+            <span class="zone-name text-purple">4. Worker Node</span>
+            <span class="zone-ip">10.0.1.12</span>
+          </div>
+          <button data-node="node-nic" class="node-card" onclick="jumpToNode('node-nic')">
+            <div class="node-top">
+              <span class="node-title">NIC / NAPI / XDP</span>
+              <span class="node-badge">eth0</span>
+            </div>
+            <span class="node-sub">DMA RX Ring, MSI-X, GRO</span>
+          </button>
+          <button data-node="node-cni" class="node-card" onclick="jumpToNode('node-cni')">
+            <div class="node-top">
+              <span id="lbl-node-cni" class="node-title">Netfilter kube-proxy</span>
+              <span id="badge-node-cni" class="node-badge" style="background:var(--amber-dim);color:var(--amber);">DNAT</span>
+            </div>
+            <span id="sub-node-cni" class="node-sub">iptables/IPVS, conntrack</span>
+          </button>
+          <button data-node="node-ztunnel" class="node-card" onclick="jumpToNode('node-ztunnel')">
+            <div class="node-top">
+              <span class="node-title text-purple">Ambient ztunnel</span>
+              <span class="node-badge" style="background:var(--purple-dim);color:var(--purple);">HBONE</span>
+            </div>
+            <span class="node-sub">Per-node L4 SPIFFE mTLS</span>
+          </button>
+          <button data-node="node-veth" class="node-card" onclick="jumpToNode('node-veth')">
+            <div class="node-top">
+              <span class="node-title">Host veth Pair</span>
+              <span class="node-badge">vethXXXX</span>
+            </div>
+            <span class="node-sub">Zero-copy NetNS handoff</span>
+          </button>
+        </div>
+
+        <!-- ZONE 5: APP POD NETWORK NAMESPACE -->
+        <div class="zone-box">
+          <div class="zone-head">
+            <span class="zone-name text-emerald">5. App Pod NetNS</span>
+            <span class="zone-ip">10.244.1.15</span>
+          </div>
+          <button data-node="pod-eth0" class="node-card" onclick="jumpToNode('pod-eth0')">
+            <div class="node-top">
+              <span class="node-title">Pod eth0 &amp; Stack</span>
+              <span class="node-badge">struct net</span>
+            </div>
+            <span class="node-sub">ip_local_deliver, tcp_v4_rcv</span>
+          </button>
+          <button data-node="pod-envoy" class="node-card" onclick="jumpToNode('pod-envoy')">
+            <div class="node-top">
+              <span class="node-title text-purple">App Sidecar (:15006)</span>
+              <span class="node-badge" style="background:var(--purple-dim);color:var(--purple);">mTLS</span>
+            </div>
+            <span class="node-sub">Envoy L7 + lo / sockmap</span>
+          </button>
+          <button data-node="pod-app" class="node-card" onclick="jumpToNode('pod-app')">
+            <div class="node-top">
+              <span class="node-title text-emerald">App Container (:8080)</span>
+              <span class="node-badge" style="background:var(--emerald-dim);color:var(--emerald);">"hello"</span>
+            </div>
+            <span class="node-sub">epoll_wait, read(), write()</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bottom 3-Column Inspector -->
+    <section class="inspector-grid" aria-label="Step Timeline, Packet Headers, and Kernel Details">
+
+      <!-- Column 1: Clickable Scrollable Step Timeline -->
+      <div class="panel-card timeline-panel">
+        <div class="panel-head">
+          <span class="panel-heading">Execution Timeline</span>
+          <span id="timeline-count" class="mono text-muted" style="font-size:11px;">18 steps</span>
+        </div>
+        <div id="step-list" class="step-list"></div>
+      </div>
+
+      <!-- Column 2: Packet Header State Inspector -->
+      <div class="panel-card">
+        <div class="panel-head">
+          <span class="panel-heading">Packet Header State</span>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <span id="hdr-dir" class="badge badge-req">REQUEST &rarr;</span>
+            <span id="hdr-ctx" class="badge badge-ctx">User Space</span>
+          </div>
+        </div>
+
+        <div id="hdr-nat-banner" class="nat-banner">
+          <span>&#9889;</span>
+          <span id="hdr-nat-text"></span>
+        </div>
+
+        <div class="hdr-box">
+          <div class="hdr-kicker">
+            <span>L2 / Encapsulation / Interface</span>
+            <span id="hdr-tcp-flags" class="text-cyan">PSH, ACK</span>
+          </div>
+          <div id="hdr-l2" class="mono" style="font-size:12px;color:var(--text-primary);">User Space Socket Buffer</div>
+        </div>
+
+        <div id="hdr-l3-box" class="hdr-box">
+          <div class="hdr-kicker"><span>L3 / L4 Socket 4-Tuple</span></div>
+          <div class="hdr-pair">
+            <div>
+              <span class="hdr-field-lbl">SRC IP:PORT</span>
+              <span id="hdr-src" class="hdr-field-val">192.168.1.42:54321</span>
+            </div>
+            <span class="text-muted">&rarr;</span>
+            <div style="text-align:right;">
+              <span class="hdr-field-lbl">DST IP:PORT</span>
+              <span id="hdr-dst" class="hdr-field-val">198.51.100.5:443</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="hdr-two-col">
+          <div class="hdr-box">
+            <div class="hdr-kicker"><span>TLS / mTLS State</span></div>
+            <div id="hdr-tls" class="mono text-purple" style="font-size:11.5px;">TLS 1.3 (HTTPS)</div>
+          </div>
+          <div class="hdr-box">
+            <div class="hdr-kicker"><span>L7 Payload</span></div>
+            <div id="hdr-payload" class="mono text-cyan" style="font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">GET / HTTP/1.1</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Column 3: Deep Kernel & Syscall Inspector -->
+      <div class="panel-card">
+        <div class="panel-head">
+          <span id="detail-phase" class="badge badge-req">PHASE 1: LAPTOP TX</span>
+          <span id="detail-step-num" class="mono text-muted" style="font-size:11px;">Hop 1</span>
+        </div>
+
+        <div>
+          <h2 id="detail-title" class="detail-title">User Space: DNS &amp; Socket Write</h2>
+          <p id="detail-summary" class="detail-summary"></p>
+          <div id="compare-note" class="compare-note"></div>
+        </div>
+
+        <div class="symbols-section">
+          <div class="panel-heading" style="font-size:10.5px;">
+            Kernel Symbols, Syscalls &amp; Hooks <span class="text-muted" style="font-weight:400;text-transform:none;">(click chip)</span>
+          </div>
+          <div id="detail-symbols" class="symbols-list"></div>
+          <div id="sym-inspector" class="sym-inspector"></div>
+        </div>
+      </div>
+
+    </section>
+
+  </main>
+
+  <script>
+    // =========================================================================
+    // Application State & Single Managed Timer
+    // =========================================================================
+    const state = {
+      cniMode: 'iptables',     // 'iptables' | 'cilium'
+      ingressMode: 'none',     // 'none' | 'nginx' | 'alb'
+      meshMode: 'none',        // 'none' | 'sidecar' | 'ambient'
+      steps: [],
+      currentIndex: 0,
+      prevNodeId: null,
+      isPlaying: false,
+      loop: false,
+      speed: 1,
+      playTimer: null
+    };
+
+    // =========================================================================
+    // Dynamic Trace Builder for All 18 Combinations (2 x 3 x 3)
+    // Every step references a guaranteed-visible DOM node ID for its mode.
+    // =========================================================================
+    function buildTrace(cni, ingress, mesh) {
+      const isCilium = cni === 'cilium';
+      const isNginx = ingress === 'nginx';
+      const isAlb = ingress === 'alb';
+      const isDirect = ingress === 'none';
+      const isSidecar = mesh === 'sidecar';
+      const isAmbient = mesh === 'ambient';
+      const hasMesh = isSidecar || isAmbient;
+
+      const steps = [];
+
+      // 1. LAPTOP TX
+      steps.push({
+        nodeId: 'client-app',
+        direction: 'REQUEST',
+        phase: 'PHASE 1: LAPTOP TX',
+        context: 'User Space',
+        title: 'User Space: DNS Lookup, TCP Handshake & write()',
+        summary: 'Your browser or curl resolves api.example.com to the Cloud Load Balancer public IP (198.51.100.5), completes a TCP 3-way handshake + TLS 1.3 handshake via socket()/connect(), and invokes write() with "GET / HTTP/1.1".',
+        headers: {
+          l2: 'User Space Socket Buffer',
+          src: '192.168.1.42:54321',
+          dst: '198.51.100.5:443',
+          flags: 'PSH, ACK',
+          tls: 'TLS 1.3 (Client -> Edge)',
+          payload: 'GET / HTTP/1.1',
+          nat: null
+        },
+        symbols: [
+          { name: 'getaddrinfo()', desc: 'Resolves hostname via UDP port 53 DNS query to 198.51.100.5.' },
+          { name: 'socket() / connect()', desc: 'Allocates struct socket + struct sock and binds ephemeral port 54321.' },
+          { name: 'write()', desc: 'Traps into kernel space via SYSCALL to transmit HTTP request.' }
+        ],
+        inClusterTcp: 0,
+        inClusterCtx: 0
+      });
+
+      steps.push({
+        nodeId: 'client-kernel',
+        direction: 'REQUEST',
+        phase: 'PHASE 1: LAPTOP TX',
+        context: 'Linux Kernel & NIC',
+        title: 'Laptop Kernel & NIC: sk_buff, qdisc & PCIe DMA',
+        summary: 'tcp_sendmsg() copies payload into an sk_buff, attaches TCP/IPv4 headers, resolves the router MAC via ARP, enqueues into fq_codel qdisc, and maps the TX Ring Buffer for NIC DMA transmission.',
+        headers: {
+          l2: 'Ethernet / Wi-Fi Frame (MTU 1500)',
+          src: '192.168.1.42:54321',
+          dst: '198.51.100.5:443',
+          flags: 'PSH, ACK (TSO/GSO)',
+          tls: 'TLS 1.3 Ciphertext',
+          payload: '[Encrypted TLS 1.3 Record]',
+          nat: null
+        },
+        symbols: [
+          { name: 'tcp_sendmsg()', desc: 'Copies user-space bytes into kernel sk_buff page fragments.' },
+          { name: 'ip_queue_xmit()', desc: 'Performs FIB route lookup and prepends 20-byte IPv4 header.' },
+          { name: 'ndo_start_xmit()', desc: 'Maps sk_buff into NIC TX Ring Buffer and rings MMIO doorbell.' }
+        ],
+        inClusterTcp: 0,
+        inClusterCtx: 0
+      });
+
+      // 2. INTERNET & CLOUD EDGE
+      steps.push({
+        nodeId: 'router',
+        direction: 'REQUEST',
+        phase: 'PHASE 2: INTERNET & EDGE',
+        context: 'Network NAT',
+        title: 'Home Router: SNAT & ISP BGP Routing',
+        summary: 'Your router performs Source NAT (SNAT), rewriting your laptop\'s private IP (192.168.1.42:54321) to your ISP public IP (203.0.113.10:41002), records the mapping in nf_conntrack, and routes via BGP.',
+        headers: {
+          l2: 'ISP WAN / BGP Backbone',
+          src: '203.0.113.10:41002',
+          dst: '198.51.100.5:443',
+          flags: 'PSH, ACK',
+          tls: 'TLS 1.3 Ciphertext',
+          payload: '[Encrypted TLS 1.3 Record]',
+          nat: 'SNAT: 192.168.1.42:54321 -> 203.0.113.10:41002'
+        },
+        symbols: [
+          { name: 'SNAT', desc: 'Translates RFC1918 source IP to public WAN IP.' },
+          { name: 'nf_conntrack', desc: 'Stores NAT state so returning packets route back to your laptop.' }
+        ],
+        inClusterTcp: 0,
+        inClusterCtx: 0
+      });
+
+      if (isDirect) {
+        steps.push({
+          nodeId: 'cloud-lb',
+          direction: 'REQUEST',
+          phase: 'PHASE 2: INTERNET & EDGE',
+          context: 'Cloud Edge',
+          title: 'Cloud L4 NLB: Direct TCP Forward to NodePort 30080',
+          summary: 'The managed L4 Network Load Balancer preserves the TCP stream (no L7 inspection) and forwards it over the cloud VPC SDN directly to Target Worker Node 10.0.1.12 on NodePort 30080.',
+          headers: {
+            l2: 'Cloud VPC SDN (Geneve/Nitro)',
+            src: '203.0.113.10:41002',
+            dst: '10.0.1.12:30080',
+            flags: 'PSH, ACK',
+            tls: hasMesh ? 'TLS 1.3 Passthrough' : 'TLS 1.3 (End-to-End)',
+            payload: '[Encrypted TLS 1.3 Record]',
+            nat: 'L4 NLB DNAT -> Target Node 10.0.1.12:30080'
+          },
+          symbols: [
+            { name: 'Cloud L4 NLB', desc: 'Hashes 5-tuple and forwards raw TCP stream to NodePort 30080.' },
+            { name: 'VPC SDN Overlay', desc: 'Encapsulates frame to the Worker Node virtual NIC.' }
+          ],
+          inClusterTcp: 0,
+          inClusterCtx: 0
+        });
+      } else if (isNginx) {
+        steps.push({
+          nodeId: 'cloud-lb',
+          direction: 'REQUEST',
+          phase: 'PHASE 2: INTERNET & EDGE',
+          context: 'Cloud Edge',
+          title: 'Cloud L4 NLB: Forward TLS Stream to Ingress Node',
+          summary: 'The Cloud L4 NLB forwards the encrypted TLS 1.3 TCP stream over the VPC SDN to a Worker Node hosting the In-Cluster NGINX Ingress Controller Pod (10.244.0.5:443).',
+          headers: {
+            l2: 'Cloud VPC SDN (Geneve/Nitro)',
+            src: '203.0.113.10:41002',
+            dst: '10.0.1.10:30443',
+            flags: 'PSH, ACK',
+            tls: 'TLS 1.3 (Terminating at NGINX)',
+            payload: '[Encrypted TLS 1.3 Record]',
+            nat: 'L4 NLB -> Ingress Node 10.0.1.10:30443'
+          },
+          symbols: [
+            { name: 'Cloud L4 NLB', desc: 'L4 passthrough to Ingress Controller DaemonSet/Deployment.' }
+          ],
+          inClusterTcp: 0,
+          inClusterCtx: 0
+        });
+
+        // 3. INGRESS NODE & NGINX POD
+        steps.push({
+          nodeId: 'ing-node',
+          direction: 'REQUEST',
+          phase: 'PHASE 3: INGRESS NODE',
+          context: 'Linux Kernel',
+          title: 'Ingress Node Kernel: NAPI Poll & veth to NGINX Pod',
+          summary: 'The Ingress Node NIC DMAs the frame, napi_poll() allocates an sk_buff, and the kernel routes it across veth into the NGINX Ingress Pod network namespace (10.244.0.5:443).',
+          headers: {
+            l2: 'Host veth -> Ingress Pod eth0',
+            src: '203.0.113.10:41002',
+            dst: '10.244.0.5:443',
+            flags: 'PSH, ACK',
+            tls: 'TLS 1.3 (Inbound to NGINX)',
+            payload: '[Encrypted TLS 1.3 Record]',
+            nat: 'Ingress Node -> NGINX Pod 10.244.0.5:443'
+          },
+          symbols: [
+            { name: 'napi_poll()', desc: 'Drains RX ring buffer on Ingress Worker Node.' },
+            { name: 'veth_xmit()', desc: 'Hands sk_buff into NGINX Pod struct net.' }
+          ],
+          inClusterTcp: 0,
+          inClusterCtx: 0
+        });
+
+        steps.push({
+          nodeId: 'ing-nginx',
+          direction: 'REQUEST',
+          phase: 'PHASE 3: INGRESS POD',
+          context: 'User Space',
+          title: isSidecar
+            ? 'NGINX (:443): Public TLS Term (Inbound Excluded from Sidecar)'
+            : 'NGINX Ingress Pod: TLS Termination & EndpointSlice Bypass',
+          summary: isSidecar
+            ? 'Inbound ports 80/443 are excluded from sidecar interception (excludeInboundPorts / skip-inbound-ports) so NGINX wakes via epoll_wait(), terminates public TLS 1.3 directly, evaluates Ingress rules, and opens a plaintext outbound TCP connection to App Pod 10.244.1.15:8080.'
+            : 'NGINX wakes via epoll_wait(), terminates TLS 1.3, parses HTTP Host/Path, and selects App Pod IP 10.244.1.15:8080 directly from Kubernetes EndpointSlices (bypassing kube-proxy ClusterIP DNAT). It opens a NEW TCP connection' + (isAmbient ? ' which node ztunnel upgrades to HBONE mTLS.' : ' directly to the App Pod.'),
+          headers: {
+            l2: isSidecar ? (isCilium ? 'eBPF sockops -> Ingress Sidecar' : 'Pod OUTPUT -> lo (127.0.0.1:15001)') : 'Cross-Node VXLAN / Geneve Overlay',
+            src: isSidecar ? '127.0.0.1:49102' : '10.244.0.5:49102',
+            dst: isSidecar ? '127.0.0.1:15001' : '10.244.1.15:8080',
+            flags: 'PSH, ACK (New TCP Conn)',
+            tls: isSidecar ? 'Plaintext (Pod Local -> Sidecar)' : isAmbient ? 'HBONE mTLS (via ztunnel)' : 'Plaintext (In-Cluster)',
+            payload: 'GET / HTTP/1.1',
+            nat: isSidecar
+              ? 'NF_INET_LOCAL_OUT REDIRECT: -> 127.0.0.1:15001 (Ingress Sidecar)'
+              : 'New TCP Conn: 10.244.0.5:49102 -> 10.244.1.15:8080 (Bypasses kube-proxy)'
+          },
+          symbols: isSidecar
+            ? [
+                { name: 'excludeInboundPorts: 80,443', desc: 'Allows external TLS traffic to hit NGINX directly without hitting the sidecar first.' },
+                { name: 'NF_INET_LOCAL_OUT', desc: 'iptables OUTPUT chain (or Cilium eBPF sockops) intercepts NGINX outbound TCP and redirects to :15001.' },
+                { name: 'EndpointSlices', desc: 'NGINX targets Pod IP 10.244.1.15:8080 directly, bypassing kube-proxy ClusterIP.' }
+              ]
+            : [
+                { name: 'epoll_wait()', desc: 'Wakes NGINX worker process to read TLS stream.' },
+                { name: 'EndpointSlices', desc: 'NGINX resolves Pod IP 10.244.1.15 directly, bypassing ClusterIP.' },
+                { name: 'VXLAN / Geneve', desc: 'Encapsulates Pod-to-Pod packet across nodes if on different hosts.' }
+              ],
+          inClusterTcp: 1,
+          inClusterCtx: 2
+        });
+
+        if (isSidecar) {
+          steps.push({
+            nodeId: 'ing-envoy',
+            direction: 'REQUEST',
+            phase: 'PHASE 3: INGRESS SIDECAR',
+            context: 'User Space (Pod)',
+            title: isCilium
+              ? 'Ingress Sidecar Envoy (:15001): eBPF sockmap & STRICT mTLS Origination'
+              : 'Ingress Sidecar Envoy (:15001): Loopback Intercept & STRICT mTLS Origination',
+            summary: (isCilium
+              ? 'Cilium eBPF sockops/sockmap short-circuits the Pod loopback TCP/IP stack directly into Ingress Sidecar Envoy (:15001). '
+              : 'Intercepted via iptables OUTPUT over Pod loopback (lo 127.0.0.1:15001), Ingress Sidecar Envoy wakes via epoll_wait() and calls getsockopt(SO_ORIGINAL_DST) to recover 10.244.1.15:8080. ') +
+              'It originates STRICT mTLS using the Ingress Pod\'s SPIFFE workload identity and sends the encrypted stream out eth0 -> veth -> VPC -> App Worker Node.',
+            compareNote: 'Architecture Note: Running NGINX + an injected Sidecar adds 1 extra TCP termination, 1 extra lo hop, and 2 extra context switches. A Mesh-Native Ingress Gateway (e.g., Istio IngressGateway / Envoy Gateway) eliminates this double-proxy hop by terminating public TLS and originating mTLS in a single Envoy process.',
+            headers: {
+              l2: 'Ingress Pod eth0 -> veth -> Cross-Node VPC/VXLAN',
+              src: '10.244.0.5:51204',
+              dst: '10.244.1.15:8080',
+              flags: 'PSH, ACK (mTLS Originated)',
+              tls: 'STRICT mTLS (SPIFFE Ingress -> App Sidecar)',
+              payload: '[Mesh mTLS: GET / HTTP/1.1]',
+              nat: 'Ingress Sidecar Originated mTLS (10.244.0.5:51204 -> 10.244.1.15:8080)'
+            },
+            symbols: isCilium
+              ? [
+                  { name: 'bpf_msg_redirect_hash()', desc: 'eBPF sockmap bypasses Pod lo TCP/IP stack between NGINX and Ingress Sidecar.' },
+                  { name: 'SPIFFE STRICT mTLS', desc: 'Authenticates Ingress Pod identity so App Sidecar accepts the connection.' }
+                ]
+              : [
+                  { name: 'getsockopt(SO_ORIGINAL_DST)', desc: 'Recovers original backend Pod destination 10.244.1.15:8080.' },
+                  { name: 'lo (127.0.0.1:15001)', desc: 'Loopback TCP/IP traversal inside Ingress Pod network namespace.' },
+                  { name: 'SPIFFE STRICT mTLS', desc: 'Originates mTLS with Ingress Pod workload cert for App Sidecar (:15006).' }
+                ],
+            inClusterTcp: 1,
+            inClusterCtx: 2
+          });
+        }
+      } else if (isAlb) {
+        steps.push({
+          nodeId: 'cloud-lb',
+          direction: 'REQUEST',
+          phase: 'PHASE 2: CLOUD-NATIVE ALB',
+          context: 'Cloud Edge',
+          title: 'Cloud-Native L7 ALB: Edge TLS Termination & VPC-Native IP Target',
+          summary: 'Programmed by the control-plane controller (no in-cluster proxy Pod), the Cloud L7 ALB terminates TLS 1.3 at the edge, evaluates Ingress L7 rules, and opens a new TCP connection directly to the App Pod\'s VPC-routable IP (10.244.1.15:8080).',
+          headers: {
+            l2: 'VPC-Native ENI Routing (No NodePort)',
+            src: '10.0.0.5:52110',
+            dst: '10.244.1.15:8080',
+            flags: 'PSH, ACK (New TCP Conn)',
+            tls: hasMesh ? 'Mesh mTLS / HBONE' : 'Plaintext (Private VPC)',
+            payload: 'GET / HTTP/1.1',
+            nat: 'ALB L7 Proxy -> Direct Pod VPC IP 10.244.1.15:8080'
+          },
+          symbols: [
+            { name: 'Cloud L7 ALB', desc: 'Terminates TLS and evaluates Host/Path rules outside the cluster.' },
+            { name: 'VPC-Native IP Mode', desc: 'Routes directly to Pod ENI IP, bypassing NodePort & kube-proxy.' }
+          ],
+          inClusterTcp: 0,
+          inClusterCtx: 0
+        });
+      }
+
+      const nodeSrc = isNginx ? (isSidecar ? '10.244.0.5:51204' : '10.244.0.5:49102') : isAlb ? '10.0.0.5:52110' : '203.0.113.10:41002';
+      const nodeDstIn = isDirect ? '10.0.1.12:30080' : '10.244.1.15:8080';
+      const nodeTlsIn = isDirect
+        ? 'TLS 1.3 Passthrough'
+        : isAmbient
+          ? 'HBONE mTLS (To ztunnel)'
+          : isSidecar
+            ? 'Mesh mTLS (To Envoy)'
+            : 'Plaintext (In-Cluster)';
+
+      // 4. TARGET WORKER NODE (INBOUND)
+      steps.push({
+        nodeId: 'node-nic',
+        direction: 'REQUEST',
+        phase: 'PHASE 4: WORKER NODE RX',
+        context: 'NIC / DMA',
+        title: 'Worker Node NIC: DMA Write, MSI-X IRQ & NAPI Poll',
+        summary: 'The Worker Node virtual NIC writes the frame into its RX Ring Buffer via DMA, raises an MSI-X interrupt, and schedules NET_RX_SOFTIRQ. napi_poll() drains packets in batches and allocates an sk_buff.',
+        headers: {
+          l2: isNginx ? 'VXLAN/Geneve Decap -> eth0' : 'VPC ENI -> eth0',
+          src: nodeSrc,
+          dst: nodeDstIn,
+          flags: 'PSH, ACK (GRO)',
+          tls: nodeTlsIn,
+          payload: isDirect ? '[Encrypted TLS 1.3 Record]' : 'GET / HTTP/1.1',
+          nat: null
+        },
+        symbols: [
+          { name: 'MSI-X IRQ', desc: 'Hardware interrupt signaling frames in RX Ring Buffer.' },
+          { name: 'NET_RX_SOFTIRQ', desc: 'Deferred softirq handler that prevents interrupt storms.' },
+          { name: 'napi_poll()', desc: 'Batched RX polling (budget 64) + Generic Receive Offload (GRO).' }
+        ],
+        inClusterTcp: 0,
+        inClusterCtx: 0
+      });
+
+      if (isDirect && !isCilium) {
+        steps.push({
+          nodeId: 'node-cni',
+          direction: 'REQUEST',
+          phase: 'PHASE 4: WORKER NODE RX',
+          context: 'Linux Kernel',
+          title: 'Netfilter & kube-proxy: iptables/IPVS DNAT + nf_conntrack',
+          summary: 'In NF_INET_PRE_ROUTING, kube-proxy rules match NodePort 30080, select backend Pod 10.244.1.15:8080, perform DNAT in place, and record the 5-tuple in nf_conntrack for automatic return un-DNAT.',
+          headers: {
+            l2: 'Host Root NetNS (init_net)',
+            src: nodeSrc,
+            dst: '10.244.1.15:8080',
+            flags: 'PSH, ACK',
+            tls: nodeTlsIn,
+            payload: '[Encrypted TLS 1.3 Record]',
+            nat: 'DNAT: 10.0.1.12:30080 -> 10.244.1.15:8080 (nf_conntrack)'
+          },
+          symbols: [
+            { name: 'NF_INET_PRE_ROUTING', desc: 'Netfilter hook executing kube-proxy KUBE-SERVICES chains.' },
+            { name: 'nf_conntrack', desc: 'Tracks original & DNAT 5-tuples for return reverse-DNAT.' },
+            { name: 'ip_forward()', desc: 'Routes non-local Pod IP toward host vethXXXX.' }
+          ],
+          inClusterTcp: 0,
+          inClusterCtx: 0
+        });
+      } else if (isDirect && isCilium) {
+        steps.push({
+          nodeId: 'node-cni',
+          direction: 'REQUEST',
+          phase: 'PHASE 4: WORKER NODE RX',
+          context: 'Linux Kernel (eBPF)',
+          title: 'Cilium eBPF: tc Ingress BPF Map DNAT (Bypasses Netfilter)',
+          summary: 'A Cilium eBPF program on the tc ingress hook looks up NodePort 30080 in an O(1) BPF hash map, rewrites destination to 10.244.1.15:8080, and records state in the BPF conntrack map—completely bypassing iptables/Netfilter.',
+          headers: {
+            l2: 'eBPF tc_ingress (Bypasses Netfilter)',
+            src: nodeSrc,
+            dst: '10.244.1.15:8080',
+            flags: 'PSH, ACK',
+            tls: nodeTlsIn,
+            payload: '[Encrypted TLS 1.3 Record]',
+            nat: 'eBPF DNAT: 10.0.1.12:30080 -> 10.244.1.15:8080 (BPF Map)'
+          },
+          symbols: [
+            { name: 'tc_ingress (eBPF)', desc: 'Executes in-kernel before Netfilter/iptables.' },
+            { name: 'bpf_map_lookup_elem()', desc: 'O(1) Service-to-Pod backend lookup.' },
+            { name: 'BPF conntrack', desc: 'Lock-free per-CPU BPF connection tracking map.' }
+          ],
+          inClusterTcp: 0,
+          inClusterCtx: 0
+        });
+      } else {
+        const bypassReason = isNginx ? 'NGINX EndpointSlices' : 'Cloud ALB VPC-Native IP';
+        steps.push({
+          nodeId: 'node-cni',
+          direction: 'REQUEST',
+          phase: 'PHASE 4: WORKER NODE RX',
+          context: isCilium ? 'Linux Kernel (eBPF)' : 'Linux Kernel',
+          title: isCilium ? 'Cilium eBPF: Direct Pod Routing (kube-proxy Bypassed)' : 'Host Kernel Routing: ip_forward() (kube-proxy Bypassed)',
+          summary: `Because ${bypassReason} already addressed the packet directly to Pod IP 10.244.1.15:8080, kube-proxy NodePort/ClusterIP DNAT is completely bypassed. The kernel routes the sk_buff straight toward the Pod's veth interface.`,
+          headers: {
+            l2: isCilium ? 'eBPF Direct Routing (bpf_redirect_peer)' : 'Host FIB Route Lookup -> ip_forward()',
+            src: nodeSrc,
+            dst: '10.244.1.15:8080',
+            flags: 'PSH, ACK',
+            tls: nodeTlsIn,
+            payload: 'GET / HTTP/1.1',
+            nat: `kube-proxy DNAT Bypassed (${bypassReason})`
+          },
+          symbols: isCilium
+            ? [
+                { name: 'bpf_redirect_peer()', desc: 'Fast-paths sk_buff directly into Pod eth0 namespace.' },
+                { name: 'Cilium Policy Check', desc: 'Enforces L3/L4 NetworkPolicy in eBPF.' }
+              ]
+            : [
+                { name: 'ip_route_input_noref()', desc: 'Matches 10.244.1.15/32 directly to host vethXXXX.' },
+                { name: 'ip_forward()', desc: 'Forwards packet without needing DNAT.' }
+              ],
+          inClusterTcp: 0,
+          inClusterCtx: 0
+        });
+      }
+
+      if (isAmbient) {
+        steps.push({
+          nodeId: 'node-ztunnel',
+          direction: 'REQUEST',
+          phase: 'PHASE 4: AMBIENT MESH',
+          context: 'User Space (Node)',
+          title: 'Ambient ztunnel: Per-Node L4 mTLS / HBONE Termination',
+          summary: 'eBPF/TPROXY redirects Pod-bound traffic to the node-shared Rust ztunnel proxy. ztunnel terminates HBONE (HTTP/2 CONNECT) mTLS, verifies SPIFFE identity, and forwards plaintext across veth directly to App Pod :8080 without a per-Pod loopback hop.',
+          headers: {
+            l2: 'TPROXY / eBPF -> ztunnel -> veth',
+            src: nodeSrc,
+            dst: '10.244.1.15:8080',
+            flags: 'PSH, ACK (HBONE Decap)',
+            tls: 'mTLS Terminated at ztunnel -> Plaintext',
+            payload: 'GET / HTTP/1.1',
+            nat: 'ztunnel L4 Proxy Intercept (No Pod Loopback)'
+          },
+          symbols: [
+            { name: 'ztunnel (Rust)', desc: 'Shared per-node L4 mesh proxy.' },
+            { name: 'HBONE (15008)', desc: 'HTTP/2 CONNECT tunnel carrying SPIFFE mTLS.' },
+            { name: 'TPROXY / eBPF', desc: 'Intercepts traffic transparently at node level.' }
+          ],
+          inClusterTcp: 1,
+          inClusterCtx: 2
+        });
+      }
+
+      steps.push({
+        nodeId: 'node-veth',
+        direction: 'REQUEST',
+        phase: 'PHASE 4: WORKER NODE RX',
+        context: 'Linux Kernel',
+        title: 'Host vethXXXX: Zero-Copy Namespace Handoff',
+        summary: 'veth_xmit() does not copy packet bytes. It swaps skb->dev from host vethXXXX to the peer eth0 inside the App Pod\'s isolated struct net (network namespace) and queues it via __netif_rx().',
+        headers: {
+          l2: 'veth Pair (init_net -> Pod struct net)',
+          src: nodeSrc,
+          dst: '10.244.1.15:8080',
+          flags: 'PSH, ACK',
+          tls: isSidecar ? 'Mesh mTLS (To Envoy)' : isAmbient ? 'Plaintext (From ztunnel)' : nodeTlsIn,
+          payload: isDirect ? '[Encrypted TLS 1.3 Record]' : 'GET / HTTP/1.1',
+          nat: null
+        },
+        symbols: [
+          { name: 'veth_xmit()', desc: 'Zero-copy pointer handoff across network namespaces.' },
+          { name: 'struct net', desc: 'Isolates the Pod\'s interfaces, routes, and ports.' }
+        ],
+        inClusterTcp: 0,
+        inClusterCtx: 0
+      });
+
+      // 5. APP POD NETWORK NAMESPACE (INBOUND)
+      steps.push({
+        nodeId: 'pod-eth0',
+        direction: 'REQUEST',
+        phase: 'PHASE 5: POD NETNS RX',
+        context: 'Linux Kernel',
+        title: isSidecar ? 'Pod eth0: iptables REDIRECT (:8080 -> Envoy :15006)' : 'Pod eth0: Local Delivery & TCP Socket Lookup',
+        summary: isSidecar
+          ? 'Inside the Pod\'s struct net, Istio\'s iptables PREROUTING REDIRECT rule intercepts inbound traffic destined for :8080 and redirects it to the Sidecar Envoy listener on :15006.'
+          : 'Running in the exact same host Linux kernel (scoped to the Pod\'s struct net), ip_local_deliver() passes the sk_buff to tcp_v4_rcv(), which hashes the 4-tuple to find the App Container socket on :8080.',
+        headers: {
+          l2: 'Pod eth0 (struct net)',
+          src: nodeSrc,
+          dst: isSidecar ? '10.244.1.15:15006' : '10.244.1.15:8080',
+          flags: 'PSH, ACK',
+          tls: isSidecar ? 'Mesh mTLS (Terminating at Envoy)' : isAmbient ? 'Plaintext (From ztunnel)' : nodeTlsIn,
+          payload: isDirect && !isSidecar ? '[Encrypted TLS 1.3 Record]' : 'GET / HTTP/1.1',
+          nat: isSidecar ? 'Pod iptables REDIRECT: :8080 -> :15006' : null
+        },
+        symbols: isSidecar
+          ? [
+              { name: 'ISTIO_IN_REDIRECT', desc: 'Pod-local iptables rule redirecting inbound traffic to :15006.' },
+              { name: 'tcp_v4_rcv()', desc: 'Delivers sk_buff to Envoy sidecar socket.' }
+            ]
+          : [
+              { name: 'ip_local_deliver()', desc: 'Recognizes 10.244.1.15 as local to Pod struct net.' },
+              { name: 'tcp_v4_rcv()', desc: 'Matches 4-tuple in TCP ehash table and enqueues to sk_receive_queue.' }
+            ],
+        inClusterTcp: 0,
+        inClusterCtx: 0
+      });
+
+      if (isSidecar) {
+        steps.push({
+          nodeId: 'pod-envoy',
+          direction: 'REQUEST',
+          phase: 'PHASE 5: SIDECAR MESH',
+          context: 'User Space (Pod)',
+          title: isCilium ? 'App Sidecar Envoy (:15006): mTLS Term + eBPF sockmap' : 'App Sidecar Envoy (:15006): mTLS Term & Loopback (lo)',
+          summary: isCilium
+            ? 'Envoy wakes via epoll_wait(), terminates mTLS, enforces L7 AuthZ, and calls getsockopt(SO_ORIGINAL_DST) to recover :8080. With Cilium eBPF sockmap (bpf_msg_redirect_hash), the kernel short-circuits the lo TCP/IP stack straight to the App socket.'
+            : 'Envoy wakes via epoll_wait(), terminates mTLS, enforces L7 AuthZ, calls getsockopt(SO_ORIGINAL_DST) to recover :8080, and opens a second plaintext TCP connection over Pod loopback (127.0.0.1) to the App.',
+          headers: {
+            l2: isCilium ? 'eBPF sockmap (Bypasses lo TCP/IP)' : 'Pod Loopback (lo 127.0.0.1)',
+            src: '127.0.0.1:48210',
+            dst: '127.0.0.1:8080',
+            flags: 'PSH, ACK (Loopback)',
+            tls: 'Plaintext (Pod Local)',
+            payload: 'GET / HTTP/1.1',
+            nat: 'Envoy -> New Local Conn 127.0.0.1:48210 -> 127.0.0.1:8080'
+          },
+          symbols: isCilium
+            ? [
+                { name: 'getsockopt(SO_ORIGINAL_DST)', desc: 'Recovers original target port 8080.' },
+                { name: 'bpf_msg_redirect_hash()', desc: 'eBPF sockmap copies payload directly between Envoy & App sockets.' }
+              ]
+            : [
+                { name: 'getsockopt(SO_ORIGINAL_DST)', desc: 'Recovers original target port 8080.' },
+                { name: 'lo (127.0.0.1)', desc: 'Full second TCP/IP stack traversal inside Pod namespace.' }
+              ],
+          inClusterTcp: 1,
+          inClusterCtx: 2
+        });
+      }
+
+      // 6. APP CONTAINER GENERATES "hello"
+      steps.push({
+        nodeId: 'pod-app',
+        direction: 'RESPONSE',
+        phase: 'PHASE 6: APP PROCESS',
+        context: 'User Space (Pod)',
+        title: 'App Container (:8080): epoll Wakeup, read() & write("hello")',
+        summary: 'sk_data_ready() wakes your containerized app from epoll_wait(). It calls read() to consume GET /, constructs HTTP/1.1 200 OK with body "hello", and invokes write() to push bytes into sk_write_queue.',
+        headers: {
+          l2: isSidecar ? 'Pod Loopback (lo)' : 'Pod eth0 Socket',
+          src: isSidecar ? '127.0.0.1:8080' : '10.244.1.15:8080',
+          dst: isSidecar ? '127.0.0.1:48210' : nodeSrc,
+          flags: 'PSH, ACK',
+          tls: isDirect && !hasMesh ? 'TLS 1.3 (App Terminated)' : 'Plaintext (Pod Local)',
+          payload: 'HTTP/1.1 200 OK | hello',
+          nat: null
+        },
+        symbols: [
+          { name: 'ep_poll_callback()', desc: 'Marks fd as EPOLLIN and schedules app task_struct onto CPU.' },
+          { name: 'read() -> tcp_recvmsg()', desc: 'Copies request from sk_receive_queue into user RAM.' },
+          { name: 'write() -> tcp_sendmsg()', desc: 'Copies "hello" response into kernel sk_write_queue.' }
+        ],
+        inClusterTcp: 1,
+        inClusterCtx: 2
+      });
+
+      // 7. RETURN PATH
+      if (isSidecar) {
+        steps.push({
+          nodeId: 'pod-envoy',
+          direction: 'RESPONSE',
+          phase: 'PHASE 7: RETURN (MESH)',
+          context: 'User Space (Pod)',
+          title: 'App Sidecar Envoy (:15006): Reads "hello" & Re-Encrypts mTLS',
+          summary: 'Envoy receives "hello" over loopback, records L7 metrics/traces, re-encrypts the response over the mTLS session, and writes it out to the Pod\'s eth0 socket.',
+          headers: {
+            l2: 'Pod Loopback -> eth0 Socket',
+            src: '10.244.1.15:8080',
+            dst: nodeSrc,
+            flags: 'PSH, ACK',
+            tls: 'Mesh mTLS (Re-encrypted)',
+            payload: 'HTTP/1.1 200 OK | hello',
+            nat: 'Envoy Egress: lo -> 10.244.1.15:8080'
+          },
+          symbols: [
+            { name: 'Envoy L7 Telemetry', desc: 'Emits Prometheus status/latency metrics.' },
+            { name: 'write()', desc: 'Sends mTLS-encrypted "hello" toward Pod eth0.' }
+          ],
+          inClusterTcp: 0,
+          inClusterCtx: 2
+        });
+      }
+
+      steps.push({
+        nodeId: 'pod-eth0',
+        direction: 'RESPONSE',
+        phase: 'PHASE 7: RETURN (POD TX)',
+        context: 'Linux Kernel',
+        title: 'Pod eth0: Egress Routing out of Pod Namespace',
+        summary: 'Inside the Pod\'s struct net, ip_queue_xmit() wraps "hello" in TCP/IP headers and routes it to the Pod default gateway out of eth0 across the veth pair.',
+        headers: {
+          l2: 'Pod eth0 -> Host vethXXXX',
+          src: '10.244.1.15:8080',
+          dst: nodeSrc,
+          flags: 'PSH, ACK',
+          tls: isSidecar ? 'Mesh mTLS' : isDirect && !hasMesh ? 'TLS 1.3' : 'Plaintext (Pod NetNS)',
+          payload: 'HTTP/1.1 200 OK | hello',
+          nat: null
+        },
+        symbols: [
+          { name: 'ip_queue_xmit()', desc: 'Routes reply out Pod default gateway eth0.' },
+          { name: 'veth_xmit()', desc: 'Hands sk_buff back to host root namespace.' }
+        ],
+        inClusterTcp: 0,
+        inClusterCtx: 0
+      });
+
+      steps.push({
+        nodeId: 'node-veth',
+        direction: 'RESPONSE',
+        phase: 'PHASE 7: RETURN (NODE)',
+        context: 'Linux Kernel',
+        title: 'Host vethXXXX: Re-entering Worker Node Root NetNS',
+        summary: 'The sk_buff pointer crosses back into the Worker Node\'s root network namespace (init_net) without copying payload bytes.',
+        headers: {
+          l2: 'Host Root NetNS (init_net)',
+          src: '10.244.1.15:8080',
+          dst: nodeSrc,
+          flags: 'PSH, ACK',
+          tls: isAmbient ? 'Entering ztunnel L4' : isSidecar ? 'Mesh mTLS' : 'In-Cluster',
+          payload: 'HTTP/1.1 200 OK | hello',
+          nat: null
+        },
+        symbols: [
+          { name: 'init_net', desc: 'Worker Node root network namespace.' },
+          { name: 'netif_receive_skb()', desc: 'Feeds returning packet into host kernel stack.' }
+        ],
+        inClusterTcp: 0,
+        inClusterCtx: 0
+      });
+
+      if (isAmbient) {
+        steps.push({
+          nodeId: 'node-ztunnel',
+          direction: 'RESPONSE',
+          phase: 'PHASE 7: RETURN (AMBIENT)',
+          context: 'User Space (Node)',
+          title: 'Ambient ztunnel: HBONE mTLS Re-Encapsulation',
+          summary: 'The node-shared ztunnel wraps the returning "hello" TCP stream back into the authenticated HBONE mTLS tunnel before handing it to the node\'s egress path.',
+          headers: {
+            l2: 'ztunnel -> Host Egress',
+            src: '10.244.1.15:8080',
+            dst: nodeSrc,
+            flags: 'PSH, ACK (HBONE)',
+            tls: 'HBONE mTLS (Re-encrypted)',
+            payload: 'HTTP/1.1 200 OK | hello',
+            nat: null
+          },
+          symbols: [
+            { name: 'ztunnel Egress', desc: 'Wraps L4 response into SPIFFE mTLS HBONE stream.' }
+          ],
+          inClusterTcp: 0,
+          inClusterCtx: 2
+        });
+      }
+
+      steps.push({
+        nodeId: 'node-cni',
+        direction: 'RESPONSE',
+        phase: 'PHASE 7: RETURN (NODE)',
+        context: isCilium ? 'Linux Kernel (eBPF)' : 'Linux Kernel',
+        title: isDirect
+          ? (isCilium ? 'Cilium eBPF: Reverse-DNAT via BPF Conntrack' : 'Netfilter conntrack: Automatic Reverse-DNAT (un-DNAT)')
+          : 'Worker Node Egress Routing (No Un-DNAT Needed)',
+        summary: isDirect
+          ? (isCilium
+              ? 'Cilium\'s eBPF egress program matches the reply in its BPF conntrack map and rewrites source IP:Port from 10.244.1.15:8080 back to 10.0.1.12:30080.'
+              : 'In NF_INET_POST_ROUTING, nf_conntrack recognizes the ESTABLISHED reply and performs reverse-DNAT, rewriting source IP:Port from 10.244.1.15:8080 back to 10.0.1.12:30080.')
+          : 'Since kube-proxy DNAT was bypassed on ingress, no reverse-DNAT is required. The kernel routes the reply directly out of Worker Node eth0.',
+        headers: {
+          l2: isNginx ? 'VXLAN/Geneve Overlay -> Ingress Node' : 'VPC ENI Egress',
+          src: isDirect ? '10.0.1.12:30080' : '10.244.1.15:8080',
+          dst: nodeSrc,
+          flags: 'PSH, ACK',
+          tls: isDirect && !hasMesh ? 'TLS 1.3' : hasMesh ? 'Mesh mTLS' : 'Plaintext (VPC)',
+          payload: 'HTTP/1.1 200 OK | hello',
+          nat: isDirect ? 'Un-DNAT: 10.244.1.15:8080 -> 10.0.1.12:30080' : null
+        },
+        symbols: isDirect
+          ? [{ name: isCilium ? 'BPF Reverse-DNAT' : 'nf_conntrack (un-DNAT)', desc: 'Restores NodeIP:NodePort so the L4 NLB recognizes the TCP stream.' }]
+          : [{ name: 'ip_queue_xmit()', desc: 'Direct egress routing without NAT overhead.' }],
+        inClusterTcp: 0,
+        inClusterCtx: 0
+      });
+
+      steps.push({
+        nodeId: 'node-nic',
+        direction: 'RESPONSE',
+        phase: 'PHASE 7: RETURN (NODE)',
+        context: 'NIC / DMA',
+        title: 'Worker Node NIC: Egress qdisc & TX Ring DMA',
+        summary: 'The host kernel enqueues the returning packet into eth0\'s qdisc, maps it into the virtual NIC TX ring buffer, and DMAs it out onto the VPC/overlay network.',
+        headers: {
+          l2: 'Worker Node eth0 -> TX Ring DMA',
+          src: isDirect ? '10.0.1.12:30080' : '10.244.1.15:8080',
+          dst: nodeSrc,
+          flags: 'PSH, ACK',
+          tls: isDirect && !hasMesh ? 'TLS 1.3' : hasMesh ? 'Mesh mTLS' : 'Plaintext (VPC)',
+          payload: 'HTTP/1.1 200 OK | hello',
+          nat: null
+        },
+        symbols: [
+          { name: 'dev_queue_xmit()', desc: 'Schedules packet on Node eth0 qdisc.' },
+          { name: 'TX Ring DMA', desc: 'Transmits frame off the Worker Node.' }
+        ],
+        inClusterTcp: 0,
+        inClusterCtx: 0
+      });
+
+      if (isNginx) {
+        if (isSidecar) {
+          steps.push({
+            nodeId: 'ing-envoy',
+            direction: 'RESPONSE',
+            phase: 'PHASE 7: RETURN (INGRESS SIDECAR)',
+            context: 'User Space (Pod)',
+            title: 'Ingress Sidecar Envoy (:15001): Terminates mTLS & Forwards over lo',
+            summary: 'The mTLS-encrypted "hello" response arrives at the Ingress Pod\'s eth0 and wakes Ingress Sidecar Envoy (:15001). It terminates STRICT mTLS and writes plaintext HTTP 200 OK "hello" over Pod loopback (lo' + (isCilium ? ' — short-circuited via eBPF sockmap' : '') + ') back to NGINX.',
+            headers: {
+              l2: isCilium ? 'eBPF sockmap -> NGINX Socket' : 'Pod Loopback (lo 127.0.0.1)',
+              src: '127.0.0.1:15001',
+              dst: '127.0.0.1:49102',
+              flags: 'PSH, ACK (mTLS Terminated)',
+              tls: 'Plaintext (Pod Local -> NGINX)',
+              payload: 'HTTP/1.1 200 OK | hello',
+              nat: 'Ingress Sidecar Terminates mTLS -> lo -> NGINX'
+            },
+            symbols: [
+              { name: 'mTLS Termination', desc: 'Decrypts SPIFFE mTLS response from App Sidecar (:15006).' },
+              { name: isCilium ? 'bpf_msg_redirect_hash()' : 'lo (127.0.0.1)', desc: 'Delivers plaintext "hello" back to NGINX inside Ingress Pod NetNS.' }
+            ],
+            inClusterTcp: 0,
+            inClusterCtx: 2
+          });
+        }
+
+        steps.push({
+          nodeId: 'ing-nginx',
+          direction: 'RESPONSE',
+          phase: 'PHASE 7: RETURN (INGRESS)',
+          context: 'User Space',
+          title: 'NGINX (:443): Reads "hello" & Re-Encrypts External TLS 1.3',
+          summary: 'NGINX receives the plaintext HTTP 200 OK "hello" response' + (isSidecar ? ' from the Ingress Sidecar over lo' : ' from the App Pod') + ', re-encrypts it over the client\'s external TLS 1.3 connection, and writes it back toward the Cloud L4 NLB.',
+          headers: {
+            l2: 'Ingress Pod eth0 -> Host veth',
+            src: '10.244.0.5:443',
+            dst: '203.0.113.10:41002',
+            flags: 'PSH, ACK',
+            tls: 'TLS 1.3 (Re-encrypted by NGINX)',
+            payload: '[TLS 1.3: 200 OK | hello]',
+            nat: 'NGINX Proxy Egress -> Client Connection'
+          },
+          symbols: [
+            { name: 'NGINX TLS 1.3', desc: 'Re-encrypts "hello" for transit over the public internet.' }
+          ],
+          inClusterTcp: 0,
+          inClusterCtx: 2
+        });
+
+        steps.push({
+          nodeId: 'ing-node',
+          direction: 'RESPONSE',
+          phase: 'PHASE 7: RETURN (INGRESS)',
+          context: 'Linux Kernel',
+          title: 'Ingress Node Kernel: Egress to Cloud L4 NLB',
+          summary: 'The Ingress Node routes the TLS-encrypted response out its eth0 NIC back to the Cloud L4 NLB.',
+          headers: {
+            l2: 'Cloud VPC SDN -> Cloud L4 NLB',
+            src: '10.0.1.10:30443',
+            dst: '203.0.113.10:41002',
+            flags: 'PSH, ACK',
+            tls: 'TLS 1.3 Ciphertext',
+            payload: '[TLS 1.3: 200 OK | hello]',
+            nat: null
+          },
+          symbols: [
+            { name: 'dev_queue_xmit()', desc: 'Transmits frame from Ingress Node to Cloud NLB.' }
+          ],
+          inClusterTcp: 0,
+          inClusterCtx: 0
+        });
+      }
+
+      steps.push({
+        nodeId: 'cloud-lb',
+        direction: 'RESPONSE',
+        phase: 'PHASE 8: RETURN (EDGE)',
+        context: 'Cloud Edge',
+        title: isAlb ? 'Cloud-Native L7 ALB: Re-Encrypt TLS 1.3 & Public Egress' : 'Cloud L4 NLB: Public Egress to Internet',
+        summary: isAlb
+          ? 'The Cloud L7 ALB re-encrypts the HTTP 200 OK "hello" response over your public TLS 1.3 session, sets its public IP (198.51.100.5:443) as source, and sends it across the internet.'
+          : 'The Cloud L4 NLB swaps the source IP back to its public IP (198.51.100.5:443) and forwards the TLS 1.3 stream across the internet to your home router.',
+        headers: {
+          l2: 'Public Internet / BGP',
+          src: '198.51.100.5:443',
+          dst: '203.0.113.10:41002',
+          flags: 'PSH, ACK',
+          tls: 'TLS 1.3 (Public Internet)',
+          payload: '[TLS 1.3: 200 OK | hello]',
+          nat: 'LB Egress: Src -> 198.51.100.5:443'
+        },
+        symbols: [
+          { name: isAlb ? 'ALB TLS 1.3 Re-Encrypt' : 'NLB Reverse-DNAT', desc: 'Restores public endpoint 198.51.100.5:443 for client.' }
+        ],
+        inClusterTcp: 0,
+        inClusterCtx: 0
+      });
+
+      steps.push({
+        nodeId: 'router',
+        direction: 'RESPONSE',
+        phase: 'PHASE 8: RETURN (EDGE)',
+        context: 'Network NAT',
+        title: 'Home Router: Reverse-SNAT to Laptop Private IP',
+        summary: 'Your home router matches port 41002 in its NAT state table and rewrites the destination back to your laptop\'s private IP (192.168.1.42:54321).',
+        headers: {
+          l2: 'Local Wi-Fi / LAN',
+          src: '198.51.100.5:443',
+          dst: '192.168.1.42:54321',
+          flags: 'PSH, ACK',
+          tls: 'TLS 1.3 Ciphertext',
+          payload: '[TLS 1.3: 200 OK | hello]',
+          nat: 'Un-SNAT: 203.0.113.10:41002 -> 192.168.1.42:54321'
+        },
+        symbols: [
+          { name: 'Reverse-SNAT', desc: 'Restores laptop RFC1918 IP and ephemeral port.' }
+        ],
+        inClusterTcp: 0,
+        inClusterCtx: 0
+      });
+
+      steps.push({
+        nodeId: 'client-kernel',
+        direction: 'RESPONSE',
+        phase: 'PHASE 9: LAPTOP RX',
+        context: 'Linux Kernel & NIC',
+        title: 'Laptop NIC & Kernel: RX DMA, TCP Validation & Socket Queue',
+        summary: 'Your laptop NIC DMAs the frame into the RX ring, napi_poll() allocates an sk_buff, tcp_v4_rcv() validates ACKs and places the payload into sk_receive_queue, waking your client via epoll/kevent.',
+        headers: {
+          l2: 'Laptop NIC RX Ring -> sk_receive_queue',
+          src: '198.51.100.5:443',
+          dst: '192.168.1.42:54321',
+          flags: 'PSH, ACK',
+          tls: 'TLS 1.3 Ciphertext',
+          payload: '[TLS 1.3: 200 OK | hello]',
+          nat: null
+        },
+        symbols: [
+          { name: 'tcp_v4_rcv()', desc: 'Validates sequence/ACK numbers and frees original TX sk_buff.' },
+          { name: 'sk_data_ready()', desc: 'Wakes sleeping curl/browser process.' }
+        ],
+        inClusterTcp: 0,
+        inClusterCtx: 0
+      });
+
+      steps.push({
+        nodeId: 'client-app',
+        direction: 'RESPONSE',
+        phase: 'PHASE 9: LAPTOP RX',
+        context: 'User Space',
+        title: 'User Space: TLS Decrypt & Terminal Prints "hello"',
+        summary: 'curl/Browser calls read() to copy bytes from kernel RAM, decrypts TLS 1.3, parses HTTP/1.1 200 OK, and invokes write(1, "hello", 5) to render "hello" on your screen.',
+        headers: {
+          l2: 'User Space stdout / DOM',
+          src: '198.51.100.5:443',
+          dst: '192.168.1.42:54321',
+          flags: 'ACK (COMPLETE)',
+          tls: 'TLS 1.3 (Decrypted)',
+          payload: 'HTTP/1.1 200 OK | hello',
+          nat: null
+        },
+        symbols: [
+          { name: 'read()', desc: 'Copies response from kernel socket buffer into user RAM.' },
+          { name: 'write(1, "hello", 5)', desc: 'Outputs "hello" to terminal or browser.' }
+        ],
+        inClusterTcp: 0,
+        inClusterCtx: 0
+      });
+
+      return steps;
+    }
+
+    // =========================================================================
+    // Defensive Geometry Helpers
+    // =========================================================================
+    function getNodeCenter(nodeId) {
+      const canvas = document.getElementById('topology-canvas');
+      const el = document.querySelector(`[data-node="${nodeId}"]`);
+      if (!canvas || !el) return null;
+      const cRect = canvas.getBoundingClientRect();
+      const tRect = el.getBoundingClientRect();
+      if (tRect.width === 0 || tRect.height === 0) return null;
+      return {
+        x: tRect.left - cRect.left + tRect.width / 2,
+        y: tRect.top - cRect.top + tRect.height / 2,
+        badgeX: tRect.left - cRect.left + tRect.width - 14,
+        badgeY: tRect.top - cRect.top + 14
+      };
+    }
+
+    // =========================================================================
+    // UI State, Topology & Timeline Rendering
+    // =========================================================================
+    function updateControlsUI() {
+      document.getElementById('btn-cni-iptables').className = 'pill-btn' + (state.cniMode === 'iptables' ? ' active-amber' : '');
+      document.getElementById('btn-cni-cilium').className = 'pill-btn' + (state.cniMode === 'cilium' ? ' active-purple' : '');
+
+      document.getElementById('btn-ing-none').className = 'pill-btn' + (state.ingressMode === 'none' ? ' active-cyan' : '');
+      document.getElementById('btn-ing-nginx').className = 'pill-btn' + (state.ingressMode === 'nginx' ? ' active-amber' : '');
+      document.getElementById('btn-ing-alb').className = 'pill-btn' + (state.ingressMode === 'alb' ? ' active-amber' : '');
+
+      document.getElementById('btn-mesh-none').className = 'pill-btn' + (state.meshMode === 'none' ? ' active-cyan' : '');
+      document.getElementById('btn-mesh-sidecar').className = 'pill-btn' + (state.meshMode === 'sidecar' ? ' active-purple' : '');
+      document.getElementById('btn-mesh-ambient').className = 'pill-btn' + (state.meshMode === 'ambient' ? ' active-purple' : '');
+
+      const lbTitle = document.getElementById('lbl-cloud-lb');
+      const lbBadge = document.getElementById('badge-cloud-lb');
+      const lbSub = document.getElementById('sub-cloud-lb');
+      if (state.ingressMode === 'alb') {
+        lbTitle.textContent = 'Cloud-Native L7 ALB';
+        lbBadge.textContent = 'L7 TLS';
+        lbSub.textContent = 'VPC-Native -> Pod IP';
+      } else if (state.ingressMode === 'nginx') {
+        lbTitle.textContent = 'Cloud L4 NLB';
+        lbBadge.textContent = 'L4 TCP';
+        lbSub.textContent = '198.51.100.5 -> Ingress';
+      } else {
+        lbTitle.textContent = 'Cloud L4 NLB';
+        lbBadge.textContent = 'L4 TCP';
+        lbSub.textContent = '198.51.100.5 -> Node:30080';
+      }
+
+      const cniTitle = document.getElementById('lbl-node-cni');
+      const cniBadge = document.getElementById('badge-node-cni');
+      const cniSub = document.getElementById('sub-node-cni');
+      if (state.ingressMode !== 'none') {
+        cniTitle.textContent = state.cniMode === 'cilium' ? 'Cilium Direct Route' : 'Host ip_forward()';
+        cniBadge.textContent = 'BYPASSED';
+        cniSub.textContent = 'kube-proxy DNAT bypassed';
+      } else if (state.cniMode === 'cilium') {
+        cniTitle.textContent = 'Cilium eBPF (tc)';
+        cniBadge.textContent = 'eBPF';
+        cniSub.textContent = 'BPF Map, bypass Netfilter';
+      } else {
+        cniTitle.textContent = 'Netfilter kube-proxy';
+        cniBadge.textContent = 'DNAT';
+        cniSub.textContent = 'iptables/IPVS, conntrack';
+      }
+
+      const ingActive = state.ingressMode === 'nginx';
+      const ingSidecarActive = ingActive && state.meshMode === 'sidecar';
+      document.getElementById('zone-ingress').classList.toggle('zone-dimmed', !ingActive);
+      document.querySelector('[data-node="ing-node"]').classList.toggle('node-disabled', !ingActive);
+      document.querySelector('[data-node="ing-nginx"]').classList.toggle('node-disabled', !ingActive);
+
+      const ingEnvoyEl = document.querySelector('[data-node="ing-envoy"]');
+      ingEnvoyEl.style.display = ingSidecarActive ? 'flex' : 'none';
+      ingEnvoyEl.classList.toggle('node-disabled', !ingSidecarActive);
+      document.getElementById('ing-pod-grid').classList.toggle('two-col', ingSidecarActive);
+      document.getElementById('ing-pod-lo-lbl').textContent = ingSidecarActive
+        ? (state.cniMode === 'cilium' ? 'eBPF sockmap' : 'lo (127.0.0.1)')
+        : 'eth0';
+
+      document.querySelector('[data-node="node-ztunnel"]').classList.toggle('node-disabled', state.meshMode !== 'ambient');
+      document.querySelector('[data-node="pod-envoy"]').classList.toggle('node-disabled', state.meshMode !== 'sidecar');
+    }
+
+    function updateStaticMetrics() {
+      const loEl = document.getElementById('m-lo');
+      const loNote = document.getElementById('m-lo-note');
+      let loHops = 0;
+      if (state.meshMode === 'sidecar') {
+        loHops = state.ingressMode === 'nginx' ? 2 : 1;
+      }
+      loEl.textContent = loHops;
+      if (loHops === 0) {
+        loNote.textContent = 'No Pod loopback';
+      } else if (state.cniMode === 'cilium') {
+        loNote.textContent = 'eBPF sockmap bypass';
+      } else {
+        loNote.textContent = loHops === 2 ? 'Ingress + App lo' : 'App Pod lo';
+      }
+
+      const dnatEl = document.getElementById('m-dnat');
+      if (state.ingressMode === 'nginx') {
+        dnatEl.textContent = 'EndpointSlice Bypassed';
+        dnatEl.style.color = 'var(--emerald)';
+      } else if (state.ingressMode === 'alb') {
+        dnatEl.textContent = 'VPC-Native Bypassed';
+        dnatEl.style.color = 'var(--emerald)';
+      } else if (state.cniMode === 'cilium') {
+        dnatEl.textContent = 'eBPF Bypassed';
+        dnatEl.style.color = 'var(--purple)';
+      } else {
+        dnatEl.textContent = 'Active (iptables/IPVS)';
+        dnatEl.style.color = 'var(--amber)';
+      }
+
+      const tlsEl = document.getElementById('m-tls');
+      if (state.ingressMode === 'alb') {
+        tlsEl.textContent = state.meshMode === 'none' ? 'Cloud L7 ALB' : 'Cloud ALB + Mesh mTLS';
+      } else if (state.ingressMode === 'nginx') {
+        tlsEl.textContent = state.meshMode === 'none' ? 'In-Cluster NGINX' : 'NGINX + Mesh mTLS';
+      } else {
+        tlsEl.textContent = state.meshMode === 'sidecar' ? 'Sidecar Envoy' : state.meshMode === 'ambient' ? 'Ambient ztunnel' : 'App Pod (:8080)';
+      }
+    }
+
+    function buildStepListAndTicks() {
+      const list = document.getElementById('step-list');
+      const ticks = document.getElementById('scrubber-ticks');
+      list.innerHTML = '';
+      ticks.innerHTML = '';
+      document.getElementById('timeline-count').textContent = `${state.steps.length} steps`;
+
+      state.steps.forEach((s, idx) => {
+        const tick = document.createElement('div');
+        tick.className = 'scrubber-tick';
+        ticks.appendChild(tick);
+
+        const item = document.createElement('button');
+        item.className = 'step-item';
+        item.dataset.stepIdx = idx;
+        item.onclick = () => { stopTimer(); goToStep(idx); };
+        item.innerHTML = `
+          <span class="step-num">${idx + 1}</span>
+          <div class="step-item-text">
+            <div class="step-item-title">${s.title}</div>
+            <div class="step-item-sub">${s.direction} &middot; ${s.context}</div>
+          </div>
+        `;
+        list.appendChild(item);
+      });
+    }
+
+    function drawTopologyLines() {
+      const svg = document.getElementById('topology-svg');
+      if (!svg) return;
+
+      const forwardNodes = [];
+      for (const s of state.steps) {
+        if (forwardNodes[forwardNodes.length - 1] !== s.nodeId) {
+          forwardNodes.push(s.nodeId);
+        }
+        if (s.nodeId === 'pod-app') break;
+      }
+
+      svg.innerHTML = '';
+      for (let i = 0; i < forwardNodes.length - 1; i++) {
+        const a = getNodeCenter(forwardNodes[i]);
+        const b = getNodeCenter(forwardNodes[i + 1]);
+        if (!a || !b) continue;
+
+        const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        line.setAttribute('x1', a.x);
+        line.setAttribute('y1', a.y);
+        line.setAttribute('x2', b.x);
+        line.setAttribute('y2', b.y);
+        line.setAttribute('stroke', '#334155');
+        line.setAttribute('stroke-width', '2');
+        line.setAttribute('stroke-dasharray', '4 4');
+        svg.appendChild(line);
+      }
+
+      positionPacketDot(false);
+    }
+
+    function positionPacketDot(animateSameNode) {
+      const step = state.steps[state.currentIndex];
+      const dot = document.getElementById('packet-dot');
+      if (!step || !dot) return;
+
+      const pos = getNodeCenter(step.nodeId);
+      if (!pos) {
+        dot.style.opacity = '0';
+        return;
+      }
+
+      dot.style.left = `${pos.badgeX}px`;
+      dot.style.top = `${pos.badgeY}px`;
+      dot.style.opacity = '1';
+
+      if (step.direction === 'REQUEST') {
+        dot.style.backgroundColor = 'var(--cyan)';
+        dot.style.boxShadow = '0 0 16px var(--cyan)';
+      } else {
+        dot.style.backgroundColor = 'var(--emerald)';
+        dot.style.boxShadow = '0 0 16px var(--emerald)';
+      }
+
+      if (animateSameNode && state.prevNodeId === step.nodeId) {
+        dot.classList.remove('same-node-pulse');
+        void dot.offsetWidth;
+        dot.classList.add('same-node-pulse');
+      }
+    }
+
+    function renderCurrentStep() {
+      const step = state.steps[state.currentIndex];
+      if (!step) return;
+      const isReq = step.direction === 'REQUEST';
+
+      // Update topology node highlights
+      document.querySelectorAll('.node-card').forEach(el => {
+        el.classList.remove('node-active-req', 'node-active-res', 'node-visited-req', 'node-visited-res');
+      });
+
+      for (let i = 0; i < state.currentIndex; i++) {
+        const s = state.steps[i];
+        const el = document.querySelector(`[data-node="${s.nodeId}"]`);
+        if (el) el.classList.add(s.direction === 'REQUEST' ? 'node-visited-req' : 'node-visited-res');
+      }
+
+      const activeEl = document.querySelector(`[data-node="${step.nodeId}"]`);
+      if (activeEl) activeEl.classList.add(isReq ? 'node-active-req' : 'node-active-res');
+
+      positionPacketDot(true);
+      state.prevNodeId = step.nodeId;
+
+      // Update continuous progress scrubber bar
+      const pct = state.steps.length > 1
+        ? ((state.currentIndex + 1) / state.steps.length) * 100
+        : 100;
+      document.getElementById('scrubber-fill').style.width = `${pct}%`;
+      document.getElementById('progress-label').textContent =
+        `Step ${state.currentIndex + 1} / ${state.steps.length} (${isReq ? 'REQUEST' : 'RESPONSE "hello"'})`;
+
+      // Update scrollable step timeline (using scrollTop math so window never jumps)
+      const list = document.getElementById('step-list');
+      const items = list.querySelectorAll('.step-item');
+      items.forEach((item, idx) => {
+        item.classList.remove('active-req', 'active-res');
+        if (idx === state.currentIndex) {
+          item.classList.add(isReq ? 'active-req' : 'active-res');
+          const itemTop = item.offsetTop;
+          const itemBottom = itemTop + item.offsetHeight;
+          if (itemTop < list.scrollTop) {
+            list.scrollTop = Math.max(0, itemTop - 8);
+          } else if (itemBottom > list.scrollTop + list.clientHeight) {
+            list.scrollTop = itemBottom - list.clientHeight + 8;
+          }
+        }
+      });
+
+      // Cumulative vs Total Metrics
+      const totals = state.steps.reduce((acc, s) => {
+        acc.tcp += s.inClusterTcp;
+        acc.ctx += s.inClusterCtx;
+        return acc;
+      }, { tcp: 0, ctx: 0 });
+
+      const curr = state.steps.slice(0, state.currentIndex + 1).reduce((acc, s) => {
+        acc.tcp += s.inClusterTcp;
+        acc.ctx += s.inClusterCtx;
+        return acc;
+      }, { tcp: 0, ctx: 0 });
+
+      document.getElementById('m-tcp').textContent = curr.tcp;
+      document.getElementById('m-tcp-total').textContent = `/ ${totals.tcp} total`;
+      document.getElementById('m-ctx').textContent = curr.ctx;
+      document.getElementById('m-ctx-total').textContent = `/ ${totals.ctx} total`;
+
+      // Packet Header Inspector
+      const hdrDir = document.getElementById('hdr-dir');
+      hdrDir.textContent = isReq ? 'REQUEST \u2192' : 'RESPONSE "hello" \u2190';
+      hdrDir.className = `badge ${isReq ? 'badge-req' : 'badge-res'}`;
+
+      document.getElementById('hdr-ctx').textContent = step.context;
+      document.getElementById('hdr-l2').textContent = step.headers.l2;
+      document.getElementById('hdr-tcp-flags').textContent = step.headers.flags;
+      document.getElementById('hdr-src').textContent = step.headers.src;
+      document.getElementById('hdr-dst').textContent = step.headers.dst;
+      document.getElementById('hdr-tls').textContent = step.headers.tls;
+
+      const payloadEl = document.getElementById('hdr-payload');
+      payloadEl.textContent = step.headers.payload;
+      payloadEl.style.color = isReq ? 'var(--cyan)' : 'var(--emerald)';
+
+      const natBanner = document.getElementById('hdr-nat-banner');
+      const l3Box = document.getElementById('hdr-l3-box');
+      if (step.headers.nat) {
+        natBanner.classList.add('visible');
+        document.getElementById('hdr-nat-text').textContent = step.headers.nat;
+        l3Box.classList.remove('nat-flash');
+        void l3Box.offsetWidth;
+        l3Box.classList.add('nat-flash');
+      } else {
+        natBanner.classList.remove('visible');
+        l3Box.classList.remove('nat-flash');
+      }
+
+      // Deep Kernel Inspector
+      const phaseEl = document.getElementById('detail-phase');
+      phaseEl.textContent = step.phase;
+      phaseEl.className = `badge ${isReq ? 'badge-req' : 'badge-res'}`;
+      document.getElementById('detail-step-num').textContent = `Hop ${state.currentIndex + 1} of ${state.steps.length}`;
+      document.getElementById('detail-title').textContent = step.title;
+      document.getElementById('detail-summary').textContent = step.summary;
+
+      const compareEl = document.getElementById('compare-note');
+      if (step.compareNote) {
+        compareEl.textContent = step.compareNote;
+        compareEl.classList.add('visible');
+      } else {
+        compareEl.classList.remove('visible');
+      }
+
+      const symList = document.getElementById('detail-symbols');
+      const symInsp = document.getElementById('sym-inspector');
+      symList.innerHTML = '';
+      symInsp.classList.remove('visible');
+
+      step.symbols.forEach((sym) => {
+        const btn = document.createElement('button');
+        btn.className = 'sym-chip';
+        btn.textContent = sym.name;
+        btn.onclick = () => {
+          symList.querySelectorAll('.sym-chip').forEach(c => c.classList.remove('selected'));
+          btn.classList.add('selected');
+          symInsp.innerHTML = `<span class="text-cyan" style="font-weight:600;">${sym.name}</span> &mdash; ${sym.desc}`;
+          symInsp.classList.add('visible');
+        };
+        symList.appendChild(btn);
+      });
+    }
+
+    // =========================================================================
+    // Bulletproof Continuous Playback State Machine
+    // =========================================================================
+    function clearPlayTimer() {
+      if (state.playTimer !== null) {
+        clearInterval(state.playTimer);
+        state.playTimer = null;
+      }
+    }
+
+    function stopTimer() {
+      clearPlayTimer();
+      state.isPlaying = false;
+      const playBtn = document.getElementById('btn-play');
+      playBtn.classList.remove('playing');
+      document.getElementById('play-icon').innerHTML = '&#9654;';
+      document.getElementById('play-label').textContent = 'Play';
+    }
+
+    function startTimer() {
+      clearPlayTimer();
+      if (state.currentIndex >= state.steps.length - 1) {
+        state.currentIndex = 0;
+        renderCurrentStep();
+      }
+      state.isPlaying = true;
+      const playBtn = document.getElementById('btn-play');
+      playBtn.classList.add('playing');
+      document.getElementById('play-icon').innerHTML = '&#10074;&#10074;';
+      document.getElementById('play-label').textContent = 'Pause';
+
+      const intervalMs = Math.round(1400 / state.speed);
+      state.playTimer = setInterval(() => {
+        if (state.currentIndex < state.steps.length - 1) {
+          state.currentIndex++;
+          renderCurrentStep();
+        } else if (state.loop) {
+          state.currentIndex = 0;
+          renderCurrentStep();
+        } else {
+          stopTimer();
+        }
+      }, intervalMs);
+    }
+
+    function togglePlay() {
+      if (state.isPlaying) stopTimer();
+      else startTimer();
+    }
+
+    function toggleLoop() {
+      state.loop = !state.loop;
+      document.getElementById('btn-loop').classList.toggle('active-loop', state.loop);
+    }
+
+    function setSpeed(spd) {
+      state.speed = spd;
+      [1, 1.5, 2].forEach(s => {
+        const el = document.getElementById(`speed-${s}`);
+        if (el) el.classList.toggle('active', s === spd);
+      });
+      if (state.isPlaying) {
+        startTimer();
+      }
+    }
+
+    function goToStep(index) {
+      state.currentIndex = Math.max(0, Math.min(state.steps.length - 1, index));
+      renderCurrentStep();
+    }
+
+    function scrubToPosition(e) {
+      stopTimer();
+      const track = document.getElementById('scrubber-track');
+      const rect = track.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const idx = Math.min(state.steps.length - 1, Math.floor(ratio * state.steps.length));
+      goToStep(idx);
+    }
+
+    function jumpToNode(nodeId) {
+      stopTimer();
+      const nextIdx = state.steps.findIndex((s, i) => i > state.currentIndex && s.nodeId === nodeId);
+      if (nextIdx !== -1) { goToStep(nextIdx); return; }
+      const firstIdx = state.steps.findIndex(s => s.nodeId === nodeId);
+      if (firstIdx !== -1) goToStep(firstIdx);
+    }
+
+    function stepForward() {
+      stopTimer();
+      if (state.currentIndex < state.steps.length - 1) {
+        state.currentIndex++;
+        renderCurrentStep();
+      } else if (state.loop) {
+        state.currentIndex = 0;
+        renderCurrentStep();
+      }
+    }
+
+    function stepBack() {
+      stopTimer();
+      if (state.currentIndex > 0) {
+        state.currentIndex--;
+        renderCurrentStep();
+      }
+    }
+
+    function resetTrace() {
+      stopTimer();
+      state.currentIndex = 0;
+      renderCurrentStep();
+    }
+
+    function rebuildAndRender() {
+      stopTimer();
+      state.steps = buildTrace(state.cniMode, state.ingressMode, state.meshMode);
+      state.currentIndex = 0;
+      state.prevNodeId = null;
+      updateControlsUI();
+      updateStaticMetrics();
+      buildStepListAndTicks();
+      renderCurrentStep();
+      requestAnimationFrame(drawTopologyLines);
+    }
+
+    function setCniMode(mode) {
+      if (state.cniMode === mode) return;
+      state.cniMode = mode;
+      rebuildAndRender();
+    }
+
+    function setIngressMode(mode) {
+      if (state.ingressMode === mode) return;
+      state.ingressMode = mode;
+      rebuildAndRender();
+    }
+
+    function setMeshMode(mode) {
+      if (state.meshMode === mode) return;
+      state.meshMode = mode;
+      rebuildAndRender();
+    }
+
+    // Keyboard shortcuts
+    window.addEventListener('keydown', (e) => {
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+      if (e.code === 'ArrowRight') { e.preventDefault(); stepForward(); }
+      else if (e.code === 'ArrowLeft') { e.preventDefault(); stepBack(); }
+      else if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
+      else if (e.key === 'r' || e.key === 'R') { resetTrace(); }
+    });
+
+    // ResizeObserver for pixel-accurate SVG edges and packet coordinates
+    window.onload = function () {
+      rebuildAndRender();
+      const canvas = document.getElementById('topology-canvas');
+      if (typeof ResizeObserver !== 'undefined' && canvas) {
+        const ro = new ResizeObserver(() => {
+          requestAnimationFrame(drawTopologyLines);
+        });
+        ro.observe(canvas);
+      } else {
+        window.addEventListener('resize', () => requestAnimationFrame(drawTopologyLines));
+      }
+    };
+  </script>
+</body>
+</html>
