@@ -1,6 +1,6 @@
 # Karthik Govindaraj — personal portfolio
 
-A static portfolio focused on platform architecture, systems engineering, reliability, and technical leadership.
+A static portfolio covering platform reliability, engineering management, and open-source software.
 
 ## Run locally
 
@@ -13,6 +13,7 @@ Open http://localhost:8000. No dependency installation or build step is required
 ## Edit the site
 
 - `index.html`: page structure, selected work, professional summary, and contact links.
+- `speaking/index.html`: full conference archive with links to the original slides and recordings.
 - `css/portfolio.css`: responsive design, typography, illustrations, and print styles.
 - `js/portfolio.js`: architecture perspectives, career history, and keyboard navigation.
 - `Packet2Pod/index.html`: standalone interactive Kubernetes networking lab, linked from the featured lab in “In the open” and the Cilium project story. Links use `Packet2Pod/` to work locally and on static hosts without relying on redirects.
@@ -27,7 +28,7 @@ Fonts load from Google Fonts, with local system fallbacks. All other page resour
 
 The redesign draws on owner-supplied professional materials and the local performance evidence pack. Work descriptions are written for a public audience; internal source URLs, incident identifiers, private messages, and raw résumé files are not included.
 
-Keep scope precise: 400+ refers to production cluster operations; roughly 30,000 refers to centralized fleet discovery scope. Diagrams and the terminal workflow are illustrative, not live infrastructure status. The 15-year positioning follows the owner's requested professional framing; listed employment starts in February 2012.
+Keep scope precise: 400+ refers to production cluster operations; roughly 30,000 refers to centralized fleet discovery scope. Diagrams and the terminal workflow are illustrative, not live infrastructure status. The 12-engineer management scope refers to the BlackRock role.
 
 ## Deployment
 

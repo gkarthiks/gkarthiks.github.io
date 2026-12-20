@@ -26,14 +26,14 @@ const roles = {
     location: 'AUSTIN, TEXAS / SEP 2022 — PRESENT',
     title: ['Lead Principal', 'Site Reliability Engineer'],
     description: 'Building and operating the foundations of cloud platforms: Kubernetes fleet lifecycle, network modernization, workflow reliability, and security guardrails.',
-    points: ['Operate 400+ production Kubernetes clusters and build centralized discovery across a roughly 30,000-cluster global fleet.', 'Engineer Go automation for node lifecycle, CNI migration, and admission controls.', 'Lead cross-team architecture, incident response, and FOCUS-aligned cost ownership for shared platform services.'],
+    points: ['Operate Kubernetes infrastructure and build centralized fleet discovery.', 'Engineer Go automation for node lifecycle, CNI migration, and admission controls.', 'Lead cross-team architecture, incident response, and FOCUS-aligned cost ownership for shared platform services.'],
     stack: 'Go / Kubernetes / OCI / Cilium / Temporal'
   },
   blackrock: {
     location: 'SAN FRANCISCO & NEW YORK / SEP 2016 — SEP 2022',
     title: ['Vice President', 'Lead Site Reliability Engineer'],
     description: 'Progressed from Associate in Platform & Data Engineering (2016–2019) to Vice President / Lead SRE (2019–2022), building platforms for Aladdin engineering teams.',
-    points: ['Led and mentored a distributed 12-engineer platform team across San Francisco and New York.', 'Architected self-service Kubernetes provisioning with Cluster API and ArgoCD, moving setup from days to minutes.', 'Delivered API authentication and authorization architecture, container-native data infrastructure, and distributed workflow tooling.'],
+    points: ['Directly managed and mentored 12 platform engineers across San Francisco and New York, with responsibility for hiring, career development, and planning.', 'Architected self-service Kubernetes provisioning with Cluster API and ArgoCD, moving setup from days to minutes.', 'Delivered API authentication and authorization architecture, container-native data infrastructure, and distributed workflow tooling.'],
     stack: 'Cluster API / ArgoCD / OpenShift / Go / gRPC'
   },
   toyota: {
